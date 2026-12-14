@@ -81,7 +81,18 @@ impl Run {
         if self.count == LIMIT || now < next { return Ok(None); }
         self.arrivals.add(now - self.last_chunk);
         self.last_chunk = now;
-        let chunk = SAMPLE.chars().cycle().skip(self.count % SAMPLE.chars().count()).take(CHUNK).collect();
+        let mut chars = SAMPLE.chars().cycle().skip(self.count % SAMPLE.chars().count());
+        let mut take = |n| chars.by_ref().take(n).collect::<String>();
+        let number = self.count / CHUNK + 1;
+        let chunk = format!(
+            "### {number}. {}\n\n**{}** · *{}* `ASR`\n\n> {}\n\n- {}\n- {}\n\n\
+             | ID | Notes |\n|---|---|\n| {number} | {} |\n\n\
+             ```rust\nlet item = {number};\n```\n",
+            take(8), take(8), take(8), take(16), take(10), take(10), take(40)
+        );
+        debug_assert_eq!(chunk.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count(), CHUNK);
+
+
         self.count += CHUNK;
         Ok(Some(chunk))
     }
@@ -114,8 +125,8 @@ mod tests {
         let mut text = String::new();
         for step in 1..=500 { text.push_str(&run.tick(start + PERIOD * step, None).unwrap().unwrap()); }
         assert!(run.tick(start + PERIOD * 501, None).unwrap().is_none());
-        assert_eq!(text.chars().count(), LIMIT);
-        assert!(text.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        assert_eq!(text.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count(), LIMIT);
+        assert_eq!(text.matches("```rust").count(), 500);
         assert_eq!(run.arrivals.0, vec![50_000; 500]);
     }
 }

@@ -1,12 +1,11 @@
-use eframe::egui::{self, Color32, FontId, Galley, Pos2, Ui};
+use eframe::egui::{self, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::sync::Arc;
 use url::Url;
 
 pub const DEMO: &str = r#"# 会议纪要 · MiMo ASR
 
-**实时转写** 与 English、`Rust`、~~旧稿~~混排。核对原始录音[^1]。
+**实时转写** 与 *English*、`Rust`、~~旧稿~~混排。核对原始录音[^1]。
 
 > 本次评审聚焦中文标点、长句断行和术语一致性。
 
@@ -98,9 +97,13 @@ impl Preview {
     pub fn update(&mut self, text: &str) { self.parts = parse(text); }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        for (index, part) in self.parts.iter().enumerate() {
+        show_parts(ui, &self.parts, &mut self.cache);
+    }
+}
+fn show_parts(ui: &mut Ui, parts: &[Part], cache: &mut CommonMarkCache) {
+        for (index, part) in parts.iter().enumerate() {
             ui.push_id(index, |ui| match part {
-                Part::Markdown(text) => { CommonMarkViewer::new().show(ui, &mut self.cache, text); }
+                Part::Markdown(text) => { CommonMarkViewer::new().show(ui, cache, text); }
                 Part::Plain(text) => { ui.weak("含图片、HTML 或未授权链接，已切换为纯文本"); ui.add(egui::Label::new(text).wrap()); }
                 Part::Table(rows) => {
                     for (i, row) in rows.iter().enumerate() {
@@ -116,7 +119,6 @@ impl Preview {
                 }
             });
         }
-    }
 }
 
 struct Block {
