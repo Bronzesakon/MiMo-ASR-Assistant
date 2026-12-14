@@ -182,7 +182,8 @@ impl App {
             transcript: Transcript::default(),
             run: None,
             running: false,
-            stream_view: auto,
+            // Start on the same Markdown preview as the manual path, including syntax initialization.
+            stream_view: false,
         })
     }
 
@@ -241,7 +242,7 @@ impl eframe::App for App {
         if !files.is_empty() {
             self.dropped = files
                 .iter()
-                .filter_map(|file| file.path()?.file_name())
+                .filter_map(|file| file.path().file_name())
                 .map(|name| name.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("、");
@@ -284,7 +285,7 @@ impl eframe::App for App {
                 }
                 ctx.request_repaint();
             }
-            let visible = self.transcript.show(ui, chunk);
+            let visible = self.transcript.show(ui, chunk, &mut self.preview.cache);
             if self.running
                 && let Some(run) = &mut self.run
             {

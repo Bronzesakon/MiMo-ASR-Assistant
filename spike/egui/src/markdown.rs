@@ -131,7 +131,7 @@ fn parse(text: &str) -> Vec<Part> {
 #[derive(Default)]
 pub struct Preview {
     parts: Vec<Part>,
-    cache: CommonMarkCache,
+    pub cache: CommonMarkCache,
 }
 
 impl Preview {
@@ -181,7 +181,6 @@ struct Block {
 #[derive(Default)]
 pub struct Transcript {
     blocks: Vec<Block>,
-    cache: CommonMarkCache,
     layout_key: Option<(f32, f32)>,
 }
 
@@ -190,7 +189,12 @@ impl Transcript {
         self.blocks.len()
     }
 
-    pub fn show(&mut self, ui: &mut Ui, chunk: Option<String>) -> usize {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        chunk: Option<String>,
+        cache: &mut CommonMarkCache,
+    ) -> usize {
         if let Some(text) = chunk {
             self.blocks.push(Block {
                 parts: parse(&text),
@@ -232,7 +236,7 @@ impl Transcript {
                             .max_rect(rect)
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
-                    show_parts(&mut child, &block.parts, &mut self.cache);
+                    show_parts(&mut child, &block.parts, cache);
                     y += child.min_size().y + 12.0;
                     block.bottom = y;
                     rendered += 1;
