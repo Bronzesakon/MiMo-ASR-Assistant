@@ -22,6 +22,10 @@
 
 ## 捆绑 ffmpeg.exe 供应链记录（清单 I-02/D-01）
 
+`rewrite/egui` 工作区使用根目录的 `resources/ffmpeg.exe` 与 `resources/ffmpeg.exe.sha256`。迁移分支的 Windows 检查要求两者同时存在，构建校验位于 `crates/mimo-core/build.rs`，运行时校验位于 `crates/mimo-core/src/ffmpeg_exe.rs`。安装态校验仍需单独验收。旧框架的审计例外不自动沿用到新依赖树。
+
+以下路径及例外登记仅对应 1.1.4 正式版。`rewrite/egui` 已移除 `src-tauri/` 及其审计例外，旧命令不适用于该分支。
+
 | 项 | 内容 |
 |----|------|
 | 文件 | `src-tauri/resources/ffmpeg.exe`（已入库，受版本控制） |
@@ -48,7 +52,9 @@ Get-FileHash src-tauri\resources\ffmpeg.exe -Algorithm SHA256
 
 **攻击面说明**：ffmpeg.exe 仅处理用户主动导入的本地文件；以参数数组方式启动（无 shell 解释）、stderr 限长抽干、独立超时与取消（进程树终止）；不发起任何网络连接。残余风险主要来自恶意构造的媒体文件触发解码器漏洞，故构建保持精简配置并及时跟进 FFmpeg 上游安全公告。
 
-## 依赖审计现状（清单 I-02）
+## 正式版 1.1.4 依赖审计记录（清单 I-02）
+
+以下为旧版历史结果。原生工作区尚未完成独立审计。
 
 - `npm audit --omit=dev`：**0 漏洞**。历史修复均由锁文件升级传递依赖完成：PostCSS high 于 2026-08 升至 8.5.25（来自 vite / @vue/compiler-sfc）；nanoid high（GHSA-2v37-7h3g-55p8，size 为 0 时自定义生成器可能死循环）于 2026-09-10 升至 3.3.18（来自 vite → postcss）；2026-11-12 升至 `vue` / `@vue/*` 3.5.45（GHSA-g2v6-rqmx-r4w6 服务端渲染 XSS）、`dompurify` 3.4.17（5 项 DOM XSS 公告，含 critical GHSA-p98j-92pf-mc4p）、`source-map-js` 1.2.2（GHSA-68fv-2mgg-jv7q）。
 - `cargo audit --deny warnings`：已接入 CI security job，cargo-audit 固定为 **0.22.2**（原 0.21.2 已弃用：该版本无法解析 advisory-db 中新增的 CVSS 4.0 条目，`error loading advisory database: unsupported CVSS version: 4.0`，与漏洞无关却恒使 job 失败）。
@@ -77,4 +83,6 @@ Get-FileHash src-tauri\resources\ffmpeg.exe -Algorithm SHA256
 
 ## 数据与隐私
 
-详见 README「隐私与数据流」章节。要点：音频转码全程本地；仅 Base64 音频发往用户配置的 ASR 服务商、转写文本与提示词发往规整服务商；API Key 经 Windows DPAPI 加密落盘；日志不含转写正文与 Key 明文。
+详见 README「隐私与数据流」章节。转码在本机完成。转写会向所选 ASR 服务商发送音频和识别参数，启用百炼热词或上下文时会一并发送相关内容。规整会向所选服务商发送转写文本与提示词。API Key 用于 HTTPS 鉴权，本机通过 Windows DPAPI 加密保存。
+
+迁移分支的 MCP 默认关闭。启用后，受信任的本机客户端可以读取手工和 MCP 任务的记录及提示词，也可以触发计费请求。工作区限制适用于文件操作。历史记录在本机加密，导出文件为明文。详见 [MCP 使用说明](docs/mcp.md)。

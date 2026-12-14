@@ -1,8 +1,20 @@
 # MiMo ASR Assistant
 
+> `rewrite/egui` 是 Windows x64 迁移分支。G1 已通过，G2 尚待窗口内人工验收。`src-tauri/` 已移除，根工作区的 `mimo-core`、`mimo-ui`、`mimo` 分别负责业务、原生界面与启动。旧前端文件尚待清理。见[迁移记录](docs/egui-migration-decisions.md)。
+>
+> 在仓库根目录执行 `cargo test --workspace --locked`、`cargo clippy --workspace --locked --all-targets -- -D warnings` 和 `cargo build --workspace --locked --release`。运行时须在程序旁配套 `resources/ffmpeg.exe` 及其哈希基准。下文的 Vue、Tauri 构建与发布流程仅适用于正式版 1.1.4，不用于验收新工作区。
+
 本地音频转文字工具，支持 AI 规整、多文件并发处理。
 
-## 已实现功能
+默认转写保留 MiMo，另可选择[百炼 Flash 3.1](docs/qwen-flash.md)。新配置默认用 [Qwen3.8 Flash 规整](docs/polish-models.md)。在设置中填写一套百炼 Key、地域和 Workspace 即可，两种调用需要分别有权限。
+
+可选的[内置 MCP](docs/mcp.md) 默认关闭。队列与历史共用，任务记录在本机以 Windows DPAPI 加密保存；导出文件为明文，请妥善保管。见[验证范围](docs/verification.md)。
+
+## 原生窗口验收
+
+用已配置的账号选择「导入文件」→「转写」→「规整」→「导出规整稿」，打开保存的 Markdown 文件核对正文。转写和规整会调用所选服务商，可能产生费用。旧配置沿用原有的有效模型选择。完整模型选择、提示词编辑、Markdown 预览和主题切换尚未在原生窗口恢复。
+
+## 正式版 1.1.4 功能对照
 
 - **音频转文字**：支持音频格式 WAV、MP3、M4A、FLAC、OGG，以及常见视频容器的音轨提取（MP4、MKV、MOV、AVI、FLV、TS），通过 MiMo ASR API 流式转写
 - **本地转码（音视频通吃）**：捆绑精简版 ffmpeg.exe 本地转码（提取音轨 → 16kHz/mono/16bit WAV），取代此前仅有限支持部分编码的纯 Rust 自实现（symphonia/rubato），常见音频与视频容器统一可解；转码过程不上传任何数据
@@ -34,6 +46,7 @@
 
 | 服务商 | 转写（ASR） | 规整（Chat） | Base URL |
 |--------|------------|-------------|----------|
+| 阿里云百炼 | `qwen-audio-3.1-asr-flash` | `qwen3.8-flash` | `https://{WorkspaceId}.{region}.maas.aliyuncs.com` |
 | MiMo API | `mimo-v2.5-asr` | `mimo-v2.6-flash` | `https://api.xiaomimimo.com/v1` |
 | MiMo Token Plan | `mimo-v2.5-asr` | `mimo-v2.6-flash` | `https://token-plan-cn.xiaomimimo.com/v1` |
 | DeepSeek | — | `deepseek-v4-pro`、`deepseek-v4-flash` | `https://api.deepseek.com` |
@@ -138,11 +151,12 @@ npm run tauri dev
 ## 隐私与数据流（清单 D-01）
 
 - **音频转码全程本地**：导入的音频/视频由捆绑的精简 ffmpeg.exe 在本机转码、切片为 16kHz/mono WAV，ffmpeg 无网络能力，不上传任何数据。
-- **发送到 ASR 服务商**：切片音频以 Base64 编码随请求发送到**用户自行配置**的 ASR 服务商（见「支持的服务商」）。这是本应用唯一的音频出站路径。
+- **发送到 ASR 服务商**：切片音频以 Base64 编码随请求发送到**用户自行配置**的 ASR 服务商（见「支持的服务商」）。使用百炼时，请求还会包含已配置的热词、上下文及其他识别参数。
+- **本机 MCP**：启用后，同一 Windows 用户下的受信任客户端可查看手动与 MCP 任务记录、读取提示词并发起计费请求。工作区授权限制文件操作。
 - **发送到规整服务商**：AI 规整时，转写文本与所选提示词模板发送到**用户自行配置**的规整服务商。
-- **API Key 存储**：经 Windows DPAPI 加密后写入配置（`ENC:` 前缀 + Base64 密文）。DPAPI 绑定当前 Windows 用户上下文——同一用户下的应用可解密，其他用户/机器不可。
+- **API Key 存储**：原有密钥沿用 `config.json` 中的 `ENC:` 加密字段。百炼密钥随业务设置保存在 `business.v1.dpapi`，历史记录保存在 `history.v1.dpapi`。两者均使用当前 Windows 用户的 DPAPI 加密，同一用户下的应用可解密。
 - **日志**：
-  - 位置：Tauri 标准 app_log_dir（Windows 下位于 `%APPDATA%\com.mimo.asr.assistant\logs`），可用应用内「打开日志目录」入口定位；删除方式即直接删除该目录下文件。
+  - 位置：`%APPDATA%\com.mimo.asr.assistant\logs`。正式版 1.1.4 另有「打开日志目录」入口。
   - 可能包含：时间戳、级别、模块名、任务状态与错误信息、服务商名/模型名/HTTP 状态码、错误响应体的**安全截断**片段。
   - 明确不包含：API Key 明文、加密前/解密后的 Key、音频文件内容。发布代码不含调试正文日志。
 - **临时切片**：
