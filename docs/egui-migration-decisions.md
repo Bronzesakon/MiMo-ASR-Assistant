@@ -1,0 +1,39 @@
+# egui 迁移决策备忘 · G0 已确认，Phase 1 独立验证
+
+基准：本地 main `608b766` 加未提交的 Qwen/MCP 工作区；只读盘点，未迁移、未构建。三份必读文档已核对。
+目标：唯一 Rust workspace；mimo-core 持有业务，mimo-ui 使用 egui，mimo 负责启动。无浏览器、Node、Tauri 或双构建路径。
+
+## 命令清单（位置均为 src-tauri/src 下的宏行号，按 C > B > A 归类）
+递归扫描 Rust 文件 15,648 行（换行计数）；40 个命令，lib.rs:62 注册 40 个不同名字，双向差集均为空。
+A（6）：去宏后不依赖框架；不代表无网络 I/O。
+- commands/capabilities.rs 79 get_capabilities；commands/prompts.rs 75 builtin_default_content。
+- commands/config.rs 117 get_providers、126 detect_provider、143 get_default_prompt、154 fetch_custom_models。
+B（33）：依赖 State、AppHandle、事件、窗口或路径。
+- commands/config.rs 19 load_config、27 set_theme、37 set_slice_seconds、47 set_asr_provider、57 set_polish_selection、70 set_provider_key、83 upsert_custom_provider、95 delete_custom_provider、107 set_logging_enabled。
+- commands/prompts.rs 9 load_prompts、23 create_prompt、36 update_prompt、50 delete_prompt、56 reorder_prompts、68 select_prompt、81 open_prompt_dir。
+- commands/transcribe.rs 115 cancel_task、185 pause_task、221 cleanup_file_temp、272 resume_transcription、547 process_and_transcribe。
+- commands/chat.rs 40 start_chat；commands/fs.rs 15 get_audio_duration、150 get_log_status、157 open_log_dir。
+- business.rs 65 business_get、92 business_set、102 history_get、111 history_save、118 job_export、132 business_reply。
+- tray.rs 26 hide_main_window、32 show_main_window。
+C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 在 Windows 直接调用 Explorer，并非 opener 插件。
+
+## 框架符号索引（不重复上述宏，连续组装逻辑按范围列出）
+- lib.rs:44,48–62,105–166：Manager、Builder、opener/dialog/single-instance、状态和运行事件；tray.rs:4–9,15–23,27–35,39–74,78–128：App、窗口、菜单、图标、Theme、tauri::Result。
+- commands/config.rs:9,21,29,39,49,59,72,85,97,109：State；commands/fs.rs:5–6,16,23,105,115,151,158；commands/prompts.rs:4,10–14,25,30,38,44,51–52,58,62,69–70,82–83。
+- commands/chat.rs:6,42,70–71,92,141,165,191；commands/transcribe.rs:8,25,34,82,117,124,187,193,223,228,274,281,342,549,565–566,658；state.rs:8,77,87,125,140,370,376。
+- config.rs:6,182–183,191,196–197,316；config_store.rs:17,171；ffmpeg_exe.rs:77,80,84（只替换资源目录注入，不动校验和转码）。
+- business.rs:6,31,37,45,66,93,97–98,103,112,119,133–134,150–151,159；outputs.rs:10,208,302。
+- tools.rs:5–6,70–72,77,80,88–90,109,130,149,164（含非命令确认框）；mcp/mod.rs:11,30–33,80；mcp/rpc.rs:3,26,44。
+- src-tauri/build.rs:23 tauri_build；Cargo.toml:16,19–22。未检出 tauri::test、mock_app/context/builder 或 tauri::Error。
+- `rg -n 'tauri::|tauri_plugin|tauri_build' src-tauri/src src-tauri/build.rs` 对应的直接引用未涉及 api、audio、wav_codec、qwen、endpoint、dpapi、log、rate_limiter、prompt_store、task、mcp/pipe；api 与 qwen 依赖自有 Emitter。
+
+## 决策与风险
+1. 最高：business.rs / tools.rs 当前以事件回调 src/stores/business.ts:162,269,288,386,431。FIFO、去重、终态、历史和自动导出需逐项等价移植到 core；不能只删前端。旧业务测试先移植再删。
+2. 次高：commands/transcribe.rs / state.rs 的暂停交接、runId、generation、sequence、片内说话人及结果先于完成事件，必须保持顺序。
+3. 第三：ffmpeg_exe.rs / 打包。迁移资源根时保留安装态路径、SHA-256、图标、manifest 与 Windows 门禁，不能仅删 tauri_build。
+- 选 Tokio 有界 mpsc 单消费者串行处理业务命令，oneshot 回执；AppState 由 Arc 共享，沿用现有锁和事务。业务不等待 UI，合并进度通知，终态与正文可从 core 快照恢复。UI 线程 drain 并请求重绘；不用可能 lag 丢消息的 broadcast 承载唯一结果。
+- 选独立 NSIS：延续现有 Windows 安装形态、静默安装与隔离验证；CI 复核无 WebView2Loader、无浏览器子进程及 ffmpeg 哈希。保留限制外链、禁 HTML 与图片外取。
+- 旧项目文档仅覆盖 MiMo；建议保留工作区 Qwen ASR、百炼 qwen3.8-flash 规整、MCP 与 DPAPI 历史。旧 WebView2 存在性检查需反转，npm 测试需等价迁移。
+- `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
+- G0 已获确认，从 main 切出 rewrite/egui，仅独立原型允许本地编译并推送 CI；未授权合并或发布。环境：Windows 11 x64 10.0.26300，E 盘 rustc/cargo 1.99.1，MSVC。
+- G1 输入法、Markdown、5 万字逐帧与内存、托盘、单实例、拖拽、DPI 及性能待实测，未确认前不进入 Phase 2。
