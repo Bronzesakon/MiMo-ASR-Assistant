@@ -36,4 +36,12 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 - 旧项目文档仅覆盖 MiMo；建议保留工作区 Qwen ASR、百炼 qwen3.8-flash 规整、MCP 与 DPAPI 历史。旧 WebView2 存在性检查需反转，npm 测试需等价迁移。
 - `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui，仅独立原型允许本地编译并推送 CI；未授权合并或发布。环境：Windows 11 x64 10.0.26300，E 盘 rustc/cargo 1.99.1，MSVC。
-- G1 输入法、Markdown、5 万字逐帧与内存、托盘、单实例、拖拽、DPI 及性能待实测，未确认前不进入 Phase 2。
+- G1 尚未确认，停在 Phase 1。以下数据仅代表独立原型，不代表主应用已完成迁移。
+
+## Phase 1 实测（2026-12-14）
+- `4f3d925` 的 [Windows CI](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49195025965) 通过：依赖及 Markdown 特性检查、测试、Clippy `-D warnings`、Release 构建、原型上传。本机测试 4/4 通过。
+- 本机 Release 运行 `spike/egui/verify.ps1`：预热后追加 500 个完整 Markdown 块，每块 100 汉字，目标间隔 50 ms。两轮均为 50,000 汉字、25.001 秒，最多同时渲染 4 块。未覆盖任意位置断开的 Markdown 片段。
+- 复用预览高亮缓存前，两轮最大帧间隔 41.734 / 19.889 ms；复用后两轮分别 4,113 / 4,115 帧，最大帧间隔 12.758 / 12.791 ms，均低于 18 ms。未测冷启动可交互时间。
+- 主线复测 P95 / 最大值（ms）：帧间隔 6.421 / 12.791，UI 0.755 / 2.409，eframe CPU 6.124 / 12.588，追加间隔 54.708 / 60.589。压测工作集峰值 168.96 MiB；第 5 秒未见 WebView2Loader 或直接 WebView2 子进程。
+- 无参数启动后空闲采样 15.30 秒（15 次，24 逻辑处理器）：整机口径 CPU 0.0043%，单核口径 0.1021%；工作集 160.97 MiB，未达到 <150 MB 目标。私有内存 85.19 MiB，不代替工作集。
+- 桌面工具仅识别标题栏，无法取得编辑区画面。微软拼音候选跟随与多行输入、混排视觉效果、托盘恢复和退出、二启前置、实际拖入、125% / 150% DPI 均未验证。未获 G1 明确确认不得进入 Phase 2。
