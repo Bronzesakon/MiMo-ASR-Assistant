@@ -124,7 +124,8 @@ impl Root {
         stem(name)?;
         let mut chain = self.directory(path.parent().ok_or(BAD_INPUT)?, Mode::Existing)?;
         let parent = chain.last().or(self.ancestors.last()).ok_or(BAD_DIR)?;
-        let mut file = win::input(parent, name, &string(path)?)?;
+        string(path)?;
+        let mut file = win::input(parent, name)?;
         // 不能仅凭改名让播放列表、脚本或普通文本进入媒体处理器。
         let mut header = [0; 512];
         let size = file.read(&mut header).map_err(|_| BAD_INPUT)?;
@@ -466,16 +467,26 @@ mod win {
         }
     }
 
-    pub(super) fn input(parent: &File, name: &str, path: &str) -> Result<File, String> {
+    fn final_path(file: &File) -> Result<String, String> {
+        let mut buf = vec![0; 32768];
+        let len = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+        } as usize;
+        if len == 0 || len >= buf.len() {
+            return Err(BAD_INPUT.into());
+        }
+        String::from_utf16(&buf[..len]).map_err(|_| BAD_INPUT.into())
+    }
+
+    pub(super) fn input(parent: &File, name: &str) -> Result<File, String> {
         let file = child(parent, name, 1, FILE_OPEN, false).map_err(|_| BAD_INPUT)?;
+        // 授权目录可能含 8.3 短名。逐层锁定后用同一命名空间核对父目录和文件。
+        let expected = Path::new(&final_path(parent)?).join(name);
         // BY_HANDLE_FILE_INFORMATION 为 13 个 DWORD，索引 10 是 nNumberOfLinks。
         let mut info = [0; 13];
-        let mut final_name = vec![0; 32768];
-        let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), final_name.as_mut_ptr(), final_name.len() as u32, 0) } as usize;
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
             || info[0] & (REPARSE | 0x10 | 0x40) != 0 || info[10] != 1
-            || len == 0 || len >= final_name.len()
-            || !String::from_utf16(&final_name[..len]).map_err(|_| BAD_INPUT)?.eq_ignore_ascii_case(&format!(r"\\?\{path}"))
+            || !final_path(&file)?.eq_ignore_ascii_case(expected.to_str().ok_or(BAD_INPUT)?)
         {
             return Err(BAD_INPUT.into());
         }
@@ -583,6 +594,29 @@ mod tests {
         assert!(check_settings(&Settings::default()).is_ok());
         assert!(check_settings(&Settings { mcp_enabled: true, ..Settings::default() }).is_err());
         assert!(prepare(&Settings::default(), "", "1.wav", None).is_err());
+    }
+
+    #[test]
+    fn short_workspace_alias_keeps_input_checks() {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetShortPathNameW(path: *const u16, buf: *mut u16, size: u32) -> u32;
+        }
+        let dir = Sandbox::new();
+        let long: Vec<_> = dir.0.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0; 32768];
+        let len = unsafe { GetShortPathNameW(long.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        assert!(len > 0 && len < buf.len());
+        // 禁用 8.3 名称的卷会原样返回长名。
+        let mut settings = dir.settings();
+        settings.workspace = String::from_utf16(&buf[..len]).unwrap();
+        let file = dir.0.join("录音.wav");
+        fs::write(&file, b"RIFF\0\0\0\0WAVE").unwrap();
+        let (path, _) = prepare(&settings, "", "录音.wav", None).unwrap();
+        drop(guard_input(&settings, &path).unwrap());
+        fs::hard_link(&file, dir.0.join("link.wav")).unwrap();
+        assert!(guard_input(&settings, &path).is_err());
     }
 
     #[test]
