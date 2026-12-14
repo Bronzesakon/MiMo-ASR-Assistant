@@ -7,7 +7,9 @@ mod stream;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auto = std::env::args_os().skip(1).any(|arg| arg == "--stress");
-    let Some(_instance) = desktop::claim_instance()? else { return Ok(()) };
+    let Some(_instance) = desktop::claim_instance()? else {
+        return Ok(());
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
@@ -15,8 +17,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native(desktop::TITLE, options, Box::new(move |cc| {
-        Ok(Box::new(desktop::App::new(cc, auto)?))
-    }))?;
+    eframe::run_native(
+        desktop::TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(desktop::App::new(cc, auto)?))),
+    )?;
     Ok(())
 }
