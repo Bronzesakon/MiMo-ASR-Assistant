@@ -1,0 +1,189 @@
+//! MCP adapters. No network client, task scheduler or model credentials live here.
+use crate::{business::{self, dispatch}, outputs, provider, qwen};
+use serde_json::{json, Value};
+use std::time::Duration;
+use crate::AppState;
+
+const FLASH: &str = "qwen-audio-3.1-asr-flash";
+fn tool(name:&str, description:&str, properties:Value, required:&[&str]) -> Value {
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
+}
+
+pub fn list() -> Value {
+    let string=json!({"type":"string","minLength":1});
+    let strings=json!({"type":"array","items":string,"minItems":1});
+    let id=json!({"id":string});
+    let boolean=json!({"type":"boolean"});
+    let options=json!({"type":"object","additionalProperties":false,"properties":{
+        "region":{"enum":["cn-beijing","ap-southeast-1"]},"workspace_id":string,"base_url":{"type":"string"},
+        "speaker_diarization_enabled":boolean,"keep_dialect":boolean,"sse":boolean,
+        "language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4},
+        "vocabulary_id":{"type":"string"},"vocabulary":{"type":"object","maxProperties":2000,"additionalProperties":{"enum":[1,2,3,4,5,50]}},
+        "context":{"type":"array","maxItems":5,"items":{"type":"object","required":["user"],"additionalProperties":false,"properties":{"user":string,"assistant":{"type":"string"}}}}
+    }});
+    Value::Array(vec![
+        tool("capabilities","发现模型、限制、当前队列和并发",json!({}),&[]),
+        tool("settings","读取当前业务设置（密钥仅返回掩码）",json!({}),&[]),
+        tool("configure","单次修改一个设置。qwen 接受局部参数，多字段在本机确认。切换服务商即选择其固定转写模型。",json!({"provider":{"enum":["mimo","qwen"]},"mimo_provider":{"enum":["mimo-api","mimo-token-plan"]},"qwen":options,"rpm":{"type":"integer","minimum":1,"maximum":90},"concurrency":{"type":"integer","minimum":1,"maximum":8},"output_dir":{"type":"string"},"slice_seconds":{"enum":crate::constants::SLICE_SECONDS_OPTIONS},"polish":{"type":"object","properties":{"provider":string,"model":string},"required":["provider","model"],"additionalProperties":false}}),&[]),
+        tool("set_key","在应用内请求用户填写指定服务商的密钥。禁止在对话或参数中提供密钥。",json!({"provider":{"enum":["qwen","mimo-api","mimo-token-plan"]}}),&["provider"]),
+        tool("queue","查看运行与排队任务",json!({}),&[]),
+        tool("submit","按输入顺序提交工作区内的音视频文件，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string}),&["paths"]),
+        tool("task","控制一个任务",json!({"id":string,"action":{"enum":["pause","resume","cancel","retry"]}}),&["id","action"]),
+        tool("records","不传 id 列出记录，传 id 获取全文、时间轴、分片、用量和文件",id.clone(),&[]),
+        tool("wait","等待转写及自动导出，超时不取消任务",json!({"id":string,"timeout_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["id"]),
+        tool("export","导出记录，文件名冲突时自动改名",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt","md","json","meta"]},"minItems":1}}),&["id"]),
+        tool("open_output","在本机打开已授权的任务输出目录",id.clone(),&["id"]),
+        tool("polish","按当前模型与指定或已选提示词规整",json!({"id":string,"prompt_id":string}),&["id"]),
+        tool("cancel_polish","取消规整",id,&["id"]),
+        tool("prompts","管理提示词。创建需 title/content，更新需 id/content，排序需 ordered_ids，修改和排序须在本机确认。",json!({"action":{"enum":["list","create","update","sort","select"]},"id":string,"title":string,"content":string,"ordered_ids":strings}),&["action"]),
+    ])
+}
+
+fn validate(schema:&Value,v:&Value)->Result<(),String>{
+    let invalid="参数不符合工具声明，请查看 tools/list";
+    if let Some(values)=schema["enum"].as_array(){ if !values.contains(v){return Err(invalid.into());} }
+    match schema["type"].as_str(){
+        Some("object")=>{
+            let obj=v.as_object().ok_or(invalid)?;
+            if obj.len() as u64>schema["maxProperties"].as_u64().unwrap_or(u64::MAX){return Err(invalid.into());}
+            for k in schema["required"].as_array().into_iter().flatten(){ if !obj.contains_key(k.as_str().ok_or(invalid)?){return Err(invalid.into());} }
+            for(k,item) in obj {
+                let prop=schema["properties"].get(k).unwrap_or(&schema["additionalProperties"]);
+                if !prop.is_object(){return Err(invalid.into());}
+                validate(prop,item)?;
+            }
+        }
+        Some("array")=>{
+            let items=v.as_array().ok_or(invalid)?;
+            if !(schema["minItems"].as_u64().unwrap_or(0)..=schema["maxItems"].as_u64().unwrap_or(500)).contains(&(items.len() as u64)){return Err(invalid.into());}
+            for item in items { validate(&schema["items"],item)?; }
+        }
+        Some("integer") if !(schema["minimum"].as_u64().unwrap_or(0)..=schema["maximum"].as_u64().unwrap_or(u64::MAX)).contains(&v.as_u64().ok_or(invalid)?)=>return Err(invalid.into()),
+        Some("string") if v.as_str().ok_or(invalid)?.trim().len() < schema["minLength"].as_u64().unwrap_or(0) as usize=>return Err(invalid.into()),
+        Some("boolean") if !v.is_boolean()=>return Err(invalid.into()),
+        _=>{}
+    }
+    Ok(())
+}
+
+async fn confirm(h:&std::sync::Arc<AppState>,what:&'static str)->Result<(),String>{
+    let app=h.clone();
+    let approved=tokio::task::spawn_blocking(move||(app.desktop.confirm)(what)).await.unwrap_or(false);
+    if !approved || !business::load(h)?.mcp_enabled {return Err("操作未获本机授权".into());}
+    Ok(())
+}
+
+async fn settings(h:&std::sync::Arc<AppState>)->Result<Value,String>{
+    let mut v=business::business_get(h.clone())?;
+    if let Some(map)=v.as_object_mut(){map.remove("executable");map.remove("workspace");}
+    let c=h.config.snapshot().await.config;
+    v["mimo_provider"]=json!(c.asr_provider);
+    v["mimo_key"]=json!(if c.provider_keys.get(&c.asr_provider).is_some_and(|k|!k.is_empty()) {"********"}else{""});
+    v["polish"]=json!({"model":c.polish_model,"provider":c.polish_provider});
+    v["model"]=json!(if v["provider"]=="qwen"{FLASH}else{"mimo-v2.5-asr"});
+    Ok(v)
+}
+
+async fn configure(h:&std::sync::Arc<AppState>,args:Value)->Result<Value,String>{
+    if args.as_object().map(|o|o.len())!=Some(1){return Err("一次只能修改一个设置".into());}
+    let repo=&h.config;
+    let snap=repo.snapshot().await;
+    let changed=if let Some(seconds)=args["slice_seconds"].as_u64(){repo.set_slice_seconds(snap.revision,seconds as u32).await}
+    else if let Some(id)=args["mimo_provider"].as_str(){repo.set_asr_provider(snap.revision,id.into()).await}
+    else if let Some(p)=args.get("polish"){
+        let id=p["provider"].as_str().ok_or("缺少规整服务商")?;
+        let model=p["model"].as_str().ok_or("缺少规整模型")?.to_string();
+        if !provider::get_providers().iter().any(|a|a.id==id && a.chat_models.contains(&model)) && !snap.config.custom_providers.iter().any(|a|a.id==id && a.models.contains(&model)){return Err("请先在应用中配置该规整模型".into());}
+        repo.set_polish_selection(snap.revision,id.into(),model).await
+    }else{
+        if args["qwen"].as_object().is_some_and(|q|q.len()>1 || q.contains_key("base_url") || q.contains_key("workspace_id") || q.contains_key("region")) {confirm(h,"允许客户端更改百炼连接或多项识别参数？").await?;}
+        business::business_set(h.clone(),args).map_err(|_|"设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
+        return settings(h).await;
+    };
+    changed.map_err(|_|"设置已变更或保存失败，请重新读取")?;
+    dispatch(h,"settings_reload",json!({})).await?;
+    settings(h).await
+}
+
+async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,String>{
+    let paths=args["paths"].as_array().ok_or("缺少音视频文件")?;
+    if paths.len()>crate::constants::MAX_IMPORT_BATCH{return Err("超出单次导入上限".into());}
+    let settings=business::load(h)?;
+    let mut results=vec![Value::Null;paths.len()];
+    let mut items=Vec::new();
+    let mut indices=Vec::new();
+    for(i,path) in paths.iter().enumerate(){
+        match outputs::prepare(&settings,cwd,path.as_str().ok_or("无效文件名")?,args["output_dir"].as_str()){
+            Ok((path,dir))=>{indices.push(i);items.push(json!({"id":business::next_id(),"path":path,"outputDir":dir}));}
+            Err(_)=>results[i]=json!({"status":"rejected","error":"请检查音视频格式、文件存在性和工作区授权"}),
+        }
+    }
+    if !items.is_empty(){
+        let admitted=dispatch(h,"submit",json!({"items":items})).await?;
+        let rows=admitted.as_array().filter(|a|a.len()==indices.len()).ok_or("任务回执不完整，请查询记录")?;
+        for(i,row) in indices.into_iter().zip(rows){results[i]=row.clone();}
+    }
+    Ok(Value::Array(results))
+}
+
+async fn record_operation(h:&std::sync::Arc<AppState>,name:&str,args:&Value)->Result<Value,String>{
+    let end=tokio::time::Instant::now()+Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(15));
+    loop {
+        if !business::load(h)?.mcp_enabled{return Err("MCP 服务已停用".into());}
+        let row=dispatch(h,"records",json!({"id":args["id"]})).await?;
+        match name {
+            "export"=>{
+                let formats:Vec<String>=serde_json::from_value(args.get("formats").cloned().unwrap_or_else(||json!(["txt","json","meta"]))).map_err(|_|"无效导出格式")?;
+                let paths=outputs::export(h,&row,&formats,args["speakers"].as_bool().unwrap_or(true),args["output_dir"].as_str())?;
+                return Ok(json!({"id":args["id"],"paths":paths}));
+            }
+            "open_output"=>{outputs::open(h,&row)?;return Ok(json!({"id":args["id"],"opened":true}));}
+            _ if matches!(row["status"].as_str(),Some("completed"|"failed"|"cancelled"|"paused"))=>return Ok(row),
+            _ if tokio::time::Instant::now()>=end=>return Ok(json!({"id":args["id"],"status":row["status"],"timed_out":true})),
+            _=>tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+}
+
+pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)->Result<Value,String>{
+    let h=&handle;
+    if !business::load(h)?.mcp_enabled{return Err("请先在应用中开启 MCP".into());}
+    let catalog=list();
+    let spec=catalog.as_array().and_then(|tools| tools.iter().find(|t|t["name"]==name)).ok_or("未声明的工具")?;
+    validate(&spec["inputSchema"],&args)?;
+    match name {
+        "capabilities"=>{
+            let models:Vec<_>=provider::get_providers().iter().map(|p|json!({"id":p.id,"asr":p.asr_models,"polish":p.chat_models})).collect();
+            Ok(json!({"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch(h,"queue",json!({})).await?}))
+        }
+        "settings"=>settings(h).await,
+        "configure"=>configure(h,args).await,
+        "set_key"=>{
+            (h.desktop.request_key)(args["provider"].as_str().ok_or("缺少服务商")?.to_owned())?;
+            Ok(json!({"status":"awaiting_local_input","provider":args["provider"]}))
+        }
+        "submit"=>submit(h,&args,cwd).await,
+        "wait"|"export"|"open_output"=>record_operation(h,name,&args).await,
+        "prompts"=>{
+            if matches!(args["action"].as_str(),Some("update"|"sort")){confirm(h,"允许客户端修改或重新排序提示词？").await?;}
+            dispatch(h,name,args).await
+        }
+        "queue"|"records"|"polish"|"cancel_polish"|"task"=>dispatch(h,name,args).await,
+        _=>Err("未声明的工具".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tool_boundary_is_closed(){
+        let catalog=list();
+        let schema=|n:&str| catalog.as_array().unwrap().iter().find(|t|t["name"]==n).unwrap()["inputSchema"].clone();
+        assert!(validate(&schema("configure"),&json!({"workspace":"C:/"})).is_err());
+        assert!(validate(&schema("set_key"),&json!({"provider":"qwen","key":"secret"})).is_err());
+        assert!(validate(&schema("task"),&json!({"id":"a","action":"delete"})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen":{"speaker_diarization_enabled":true}})).is_ok());
+        assert!(validate(&schema("wait"),&json!({"id":"a","timeout_seconds":31})).is_err());
+    }
+}

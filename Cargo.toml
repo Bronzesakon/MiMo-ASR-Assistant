@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/mimo-core", "crates/mimo-ui", "crates/mimo"]
+exclude = ["spike/egui"]
+
+[workspace.package]
+version = "1.1.4"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+mimo-core = { path = "crates/mimo-core" }
+tokio = { version = "1", features = ["full", "test-util"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 16
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

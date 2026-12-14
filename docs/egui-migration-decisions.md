@@ -1,6 +1,6 @@
-# egui 迁移决策备忘 · G0 已确认，Phase 1 独立验证
+# egui 迁移决策备忘 · G1 已确认，Phase 2 业务迁移中
 
-基准：本地 main `608b766` 加未提交的 Qwen/MCP 工作区；只读盘点，未迁移、未构建。三份必读文档已核对。
+G0 盘点基准：本地 main `608b766` 加未提交的 Qwen/MCP 工作区。命令清单与行号均指迁移前的基准。
 目标：唯一 Rust workspace；mimo-core 持有业务，mimo-ui 使用 egui，mimo 负责启动。无浏览器、Node、Tauri 或双构建路径。
 
 ## 命令清单（位置均为 src-tauri/src 下的宏行号，按 C > B > A 归类）
@@ -36,7 +36,7 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 - 旧项目文档仅覆盖 MiMo；建议保留工作区 Qwen ASR、百炼 qwen3.8-flash 规整、MCP 与 DPAPI 历史。旧 WebView2 存在性检查需反转，npm 测试需等价迁移。
 - `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui，仅独立原型允许本地编译并推送 CI；未授权合并或发布。环境：Windows 11 x64 10.0.26300，E 盘 rustc/cargo 1.99.1，MSVC。
-- G1 尚未确认，停在 Phase 1。以下数据仅代表独立原型，不代表主应用已完成迁移。
+- 2026-12-14 用户确认 G1 通过，指出原型界面简陋。该确认仅允许进入 Phase 2，不代表外观或内存达标。G2 须独立确认：工作区无 Tauri、全量测试通过，真实密钥完成导入、转写、规整、导出。
 
 ## Phase 1 实测（2026-12-14）
 - `4f3d925` 的 [Windows CI](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49195025965) 通过：依赖及 Markdown 特性检查、测试、Clippy `-D warnings`、Release 构建、原型上传。本机测试 4/4 通过。
@@ -44,4 +44,4 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 - 复用预览高亮缓存前，两轮最大帧间隔 41.734 / 19.889 ms；复用后两轮分别 4,113 / 4,115 帧，最大帧间隔 12.758 / 12.791 ms，均低于 18 ms。未测冷启动可交互时间。
 - 主线复测 P95 / 最大值（ms）：帧间隔 6.421 / 12.791，UI 0.755 / 2.409，eframe CPU 6.124 / 12.588，追加间隔 54.708 / 60.589。压测工作集峰值 168.96 MiB；第 5 秒未见 WebView2Loader 或直接 WebView2 子进程。
 - 无参数启动后空闲采样 15.30 秒（15 次，24 逻辑处理器）：整机口径 CPU 0.0043%，单核口径 0.1021%；工作集 160.97 MiB，未达到 <150 MB 目标。私有内存 85.19 MiB，不代替工作集。
-- 桌面工具仅识别标题栏，无法取得编辑区画面。微软拼音候选跟随与多行输入、混排视觉效果、托盘恢复和退出、二启前置、实际拖入、125% / 150% DPI 均未验证。未获 G1 明确确认不得进入 Phase 2。
+- 用户提供的截图显示 200% DPI 下的中文编辑与混排预览。正式界面需改进工具栏留白、文字对比度和表格列宽。未独立复测微软拼音、托盘、二启、拖入和 125% / 150% DPI。

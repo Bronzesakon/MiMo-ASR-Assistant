@@ -1,0 +1,63 @@
+name: egui workspace
+
+on:
+  push:
+    branches: [rewrite/egui]
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'resources/**'
+      - '.github/workflows/egui-workspace.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egui-workspace-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      MIMO_FFMPEG_REQUIRE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify bundled ffmpeg before compiling
+        shell: pwsh
+        run: |
+          $expected = (Get-Content resources/ffmpeg.exe.sha256 -Raw).Trim().Split()[0]
+          if ($expected -notmatch '^[0-9a-f]{64}$') { throw 'Invalid ffmpeg baseline' }
+          if ((Get-FileHash resources/ffmpeg.exe -Algorithm SHA256).Hash -ne $expected) { throw 'ffmpeg SHA-256 mismatch' }
+      - name: Verify workspace and resolved dependencies
+        shell: pwsh
+        run: |
+          $graph = cargo metadata --locked --format-version 1 | ConvertFrom-Json -Depth 100
+          if ($LASTEXITCODE -ne 0 -or !$graph.resolve.nodes) { throw 'Missing resolved dependency graph' }
+          $members = $graph.packages | Where-Object { $_.id -in $graph.workspace_members }
+          foreach ($name in 'mimo-core', 'mimo-ui', 'mimo') {
+            if ($name -notin $members.name) { throw "Missing workspace member: $name" }
+          }
+          $banned = $graph.packages | Where-Object { $_.name -match '^(tauri($|-)|tao$|wry$|webview2|egui_commonmark_extended$)' }
+          if ($banned) { throw "Unexpected dependencies: $($banned.name -join ', ')" }
+          foreach ($md in ($graph.packages | Where-Object name -eq egui_commonmark)) {
+            $features = ($graph.resolve.nodes | Where-Object id -eq $md.id).features
+            if ($features -contains 'fetch' -or $features -contains 'embedded_image') { throw 'Image retrieval is not allowed' }
+          }
+      - name: Check compiled core test inventory
+        shell: pwsh
+        run: |
+          # Baseline includes the Qwen and MCP tests from the migration worktree.
+          $tests = cargo test --locked -p mimo-core --lib -- --list
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list compiled core tests' }
+          $count = @($tests | Where-Object { $_ -match ': test$' }).Count
+          if ($count -lt 217) { throw "Only $count core tests compiled; expected at least 217" }
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo build --workspace --locked --release

@@ -1,0 +1,19 @@
+[package]
+name = "mimo-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+hound = "3.5"
+log = "0.4"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+tokio.workspace = true
+futures = "0.3"
+dirs = "5"
+chrono = "0.4"
+url = "2"
+thiserror = "2"
+base64 = "0.22"
