@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn sync_preserves_history_text_and_offsets_overlap_once() {
         let options=Options{workspace_id:"ws-x".into(),..Options::default()};
-        let mut r=Session::new(options,"key".into()).unwrap().result;
+        let mut r=Session::new(options,crate::config_store::SecretString::new("key".into())).unwrap().result;
         let first=Slice{index:1,start_ms:0,end_ms:5000,data_url:String::new()};
         let next=Slice{index:2,start_ms:4000,end_ms:9000,data_url:String::new()};
         r.append(&first,parse("开头，重复",sentence(2,"重复",5000)));

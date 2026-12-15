@@ -30,27 +30,46 @@ fn manual_and_mcp_share_fifo_and_deduplicate_paths() {
 #[test]
 fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
     let mut m = Mail { run: "run".into(), ..Default::default() };
-    let mut e = json!({"schemaVersion":1,"runId":"run","operation":"transcription",
-        "generation":4,"sequence":1,"kind":"chunk","payload":{"text":"甲"}});
-    assert!(m.accept(&e));
-    assert!(!m.accept(&e));
-    e["sequence"] = json!(2);
-    for (key, wrong) in [("schemaVersion", json!(2)), ("runId", json!("old")),
-                         ("operation", json!("polish")), ("generation", json!(3))] {
-        let mut stale = e.clone();
-        stale[key] = wrong;
-        assert!(!m.accept(&stale));
-    }
-    e["payload"]["text"] = json!("乙");
-    assert!(m.accept(&e));
+    let mut event = crate::state::TaskEvent::new(
+        "a",
+        crate::state::TaskOperation::Transcription,
+        "run",
+        4,
+        1,
+        crate::state::TaskEventPayload::Chunk("甲".into()),
+    );
+    assert!(m.accept_event(&event));
+    assert!(!m.accept_event(&event));
+    event.sequence = 2;
+    let mut stale = event.clone();
+    stale.schema_version = 2;
+    assert!(!m.accept_event(&stale));
+    stale = event.clone();
+    stale.run_id = "old".into();
+    assert!(!m.accept_event(&stale));
+    stale = event.clone();
+    stale.operation = crate::state::TaskOperation::Polish;
+    assert!(!m.accept_event(&stale));
+    stale = event.clone();
+    stale.generation = 3;
+    assert!(!m.accept_event(&stale));
+    event.payload = crate::state::TaskEventPayload::Chunk("乙".into());
+    assert!(m.accept_event(&event));
     assert_eq!(m.delta, "甲乙");
-    e["sequence"] = json!(3);
-    e["kind"] = json!("completed");
-    e["payload"]["text"] = json!("完整原文");
-    assert!(m.accept(&e));
-    e["sequence"] = json!(4);
-    e["kind"] = json!("failed");
-    assert!(!m.accept(&e));
+    event.sequence = 3;
+    event.payload = crate::state::TaskEventPayload::Completed(Some("完整原文".into()));
+    assert!(m.accept_event(&event));
+    event.sequence = 4;
+    event.payload = crate::state::TaskEventPayload::Failed(
+        crate::state::TaskFailurePayload::Transcription(
+            crate::state::TranscriptionErrorPayload {
+                error: String::new(),
+                retryable: false,
+                checkpoint_valid: false,
+            },
+        ),
+    );
+    assert!(!m.accept_event(&event));
     let mut file = json!({"transcription":"甲乙"});
     finish(&mut file, m);
     assert_eq!(file["status"], "completed");

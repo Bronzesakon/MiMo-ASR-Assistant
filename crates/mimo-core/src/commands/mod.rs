@@ -19,7 +19,7 @@ use crate::{api, provider};
 #[derive(Deserialize)]
 pub struct ApiParams {
     pub base_url: String,
-    pub api_key: String,
+    pub(crate) api_key: crate::config_store::SecretString,
     pub model: String,
     pub language: Option<String>,
 }
@@ -29,7 +29,7 @@ impl std::fmt::Debug for ApiParams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiParams")
             .field("base_url", &self.base_url)
-            .field("api_key", &api::redact_secret(&self.api_key))
+            .field("api_key", &self.api_key)
             .field("model", &self.model)
             .field("language", &self.language)
             .finish()

@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 
@@ -71,18 +70,14 @@ fn truncate_to_char_boundary(s: &str, max_bytes: usize) -> &str {
 
 /// 将 API Key 等敏感字符串脱敏：超过 4 个字符时仅保留前 4 位并以 `***` 代替，
 /// 否则（含空串）一律显示 `***`，避免短密钥被完整还原。
-pub(crate) fn redact_secret(secret: &str) -> String {
-    if secret.chars().count() <= 4 {
-        return "***".to_string();
-    }
-    let visible: String = secret.chars().take(4).collect();
-    format!("{}***", visible)
+pub(crate) fn redact_secret(_secret: &str) -> String {
+    "***".to_string()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct ApiConfig {
     pub base_url: String,
-    pub api_key: String,
+    pub(crate) api_key: crate::config_store::SecretString,
     pub model: String,
     pub language: Option<String>,
 }
@@ -92,7 +87,7 @@ impl std::fmt::Debug for ApiConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiConfig")
             .field("base_url", &self.base_url)
-            .field("api_key", &redact_secret(&self.api_key))
+            .field("api_key", &redact_secret(self.api_key.expose()))
             .field("model", &self.model)
             .field("language", &self.language)
             .finish()
@@ -101,7 +96,7 @@ impl std::fmt::Debug for ApiConfig {
 
 impl ApiConfig {
     pub fn validate(&self) -> Result<(), ApiError> {
-        if self.api_key.is_empty() {
+        if self.api_key.expose().is_empty() {
             return Err(ApiError::Config("API Key 不能为空".to_string()));
         }
         if self.base_url.is_empty() {
@@ -118,7 +113,7 @@ impl Default for ApiConfig {
     fn default() -> Self {
         Self {
             base_url: "https://api.xiaomimimo.com/v1".to_string(),
-            api_key: String::new(),
+            api_key: crate::config_store::SecretString::new(String::new()),
             model: "mimo-v2.5-asr".to_string(),
             language: Some("auto".to_string()),
         }
@@ -321,7 +316,7 @@ pub async fn stream_transcription(
     let response = client
         .post(url.as_str())
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {}", config.api_key))
+        .bearer_auth(config.api_key.expose())
         .json(&body)
         .send()
         .await
@@ -477,7 +472,7 @@ async fn stream_chat(req: &ChatRequest<'_>) -> Result<(), ApiError> {
     let response = client
         .post(url.as_str())
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {}", config.api_key))
+        .bearer_auth(config.api_key.expose())
         .json(&body)
         .send()
         .await
@@ -1215,7 +1210,7 @@ mod tests {
     fn bailian_non_thinking_text_and_safe_error() {
         let config = ApiConfig {
             model: crate::provider::BAILIAN_QWEN.into(),
-            api_key: "sentinel-key".into(),
+            api_key: crate::config_store::SecretString::new("sentinel-key".into()),
             ..Default::default()
         };
         let mut req = ChatRequest {
@@ -1556,7 +1551,7 @@ mod tests {
     fn api_config_debug_redacts_api_key() {
         let config = ApiConfig {
             base_url: "https://example.com/v1".to_string(),
-            api_key: "sk-very-secret-key-123456".to_string(),
+            api_key: crate::config_store::SecretString::new("sk-very-secret-key-123456".to_string()),
             model: "mimo-v2.5-asr".to_string(),
             language: Some("auto".to_string()),
         };
@@ -1572,7 +1567,7 @@ mod tests {
         assert!(dbg.contains("***"));
         // 短密钥（<=4 字符）不允许原样出现
         let config = ApiConfig {
-            api_key: "abcd".to_string(),
+            api_key: crate::config_store::SecretString::new("abcd".to_string()),
             ..ApiConfig::default()
         };
         let dbg = format!("{:?}", config);
@@ -1581,11 +1576,9 @@ mod tests {
 
     #[test]
     fn redact_secret_behaviour() {
-        assert_eq!(redact_secret(""), "***");
-        assert_eq!(redact_secret("abc"), "***");
-        assert_eq!(redact_secret("abcd"), "***");
-        assert_eq!(redact_secret("abcde"), "abcd***");
-        assert_eq!(redact_secret("sk-very-secret"), "sk-v***");
+        for secret in ["", "abc", "abcd", "abcde", "sk-very-secret"] {
+            assert_eq!(redact_secret(secret), "***");
+        }
     }
 
     // ---------- S-02：SSE 单行上限 ----------

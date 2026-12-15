@@ -1,8 +1,7 @@
 //! 提示词分条管理存储模块（清单 F-06）。
 //!
-//! 职责：`prompts.json` 的路径、schema、校验、旧配置迁移、原子读写与损坏恢复。
-//! 运行时提示词唯一事实来源 = 本模块维护的 `PromptDocument`；
-//! 旧 `config.json.polish_prompt` 仅用于首次迁移兼容。
+//! 职责：`prompts.v2.json` 的路径、schema、校验、原子读写与损坏恢复。
+//! 运行时提示词唯一事实来源 = 本模块维护的 `PromptDocument`。
 //!
 //! 日志纪律：只记录操作、条目 ID、条目数量与错误类别；
 //! 禁止记录标题、正文或整份 JSON。
@@ -32,14 +31,8 @@ pub const TITLE_MAX_CHARS: usize = 24;
 /// 正文长度上限（Unicode 字符计数）
 pub const CONTENT_MAX_CHARS: usize = 4000;
 
-/// 迁移出的旧自定义提示词标题
-const MIGRATED_CUSTOM_TITLE: &str = "用户自定义";
-
-/// 新默认规整提示词（F-06.2：全应用唯一一份，前端不得复制）
+/// 内置默认规整提示词（全应用唯一一份，前端不得复制）
 pub const DEFAULT_POLISH_PROMPT: &str = "你是一名专业的语音转写文本编辑。请对用户提供的语音转写结果进行忠实规整，并严格遵循以下要求：\n\n1. 结合上下文修正明显的语音识别错误、错别字、同音误写以及专业术语错误。\n2. 删除无实际语义的语气词、口头禅和明显的口语重复，但必须保留所有有效信息、观点、事实、数字、专有名词和逻辑关系。\n3. 优化标点、断句和段落结构，使文本自然、清晰、易读。\n4. 不得新增原文没有的事实，不得总结、概括、缩写或省略有效内容，不得改变原意。\n5. 使用规范的 Markdown 格式输出；根据内容合理使用标题、段落、列表和引用，但不要为了格式而改变内容结构。\n6. 只输出规整后的完整正文，不要解释修改过程，不要添加前言、结语或免责声明。";
-
-/// 旧默认提示词（迁移专用比较基准，内容与 F-06 前版本逐字节一致）
-pub const LEGACY_DEFAULT_POLISH_PROMPT: &str = "给你以下语音转写结果，理解内容，根据相关领域的正确内容和相关术语、知识，联系上下文勘误部分转文字错误，优化每句话的口语化表达的语气词、重复字等，要求只做修饰，每句话都要输出，不可简略，不可概括，根据原文的内容，智能切分长段落";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptEntry {
@@ -198,8 +191,8 @@ enum ParseError {
 // 原子写与损坏恢复（F-06.3.9 / F-06.3.10）
 // ============================================================
 
-const MAIN_FILE: &str = "prompts.json";
-const BAK_FILE: &str = "prompts.json.bak";
+const MAIN_FILE: &str = "prompts.v2.json";
+const BAK_FILE: &str = "prompts.v2.json.bak";
 
 /// 原子写核心（T-01）：序列化 → 写同目录 .tmp → flush + sync_all →
 /// （可选）旧主文件复制为 .bak → 原子替换主文件（Windows 经 MoveFileExW）。
@@ -226,7 +219,11 @@ fn atomic_write_document_no_backup(dir: &Path, doc: &PromptDocument) -> std::io:
 
 /// 损坏证据保留：把损坏的主文件/备份重命名为带 UTC 时间戳的 corrupt 副本
 fn preserve_corrupt_evidence(dir: &Path) {
-    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let timestamp = crate::log::utc_compact_timestamp();
+    let ts = timestamp
+        .split_once('.')
+        .map(|(seconds, _)| format!("{}Z", seconds))
+        .unwrap_or(timestamp);
     let main = dir.join(MAIN_FILE);
     let bak = dir.join(BAK_FILE);
     if main.exists() {
@@ -237,23 +234,6 @@ fn preserve_corrupt_evidence(dir: &Path) {
         let target = dir.join(format!("prompts.{}.bak.corrupt.json", ts));
         let _ = std::fs::rename(&bak, &target);
     }
-}
-
-/// 旧配置迁移（F-06.2.4）：空/仅空白/严格等于旧默认 → 只建默认项；
-/// 其余 trim 后非空的值作为“用户自定义”放在默认项之后
-fn migrate_from_legacy(legacy_prompt: &str) -> PromptDocument {
-    let mut doc = default_document();
-    let trimmed = legacy_prompt.trim();
-    if !trimmed.is_empty() && legacy_prompt != LEGACY_DEFAULT_POLISH_PROMPT {
-        doc.prompts.push(PromptEntry {
-            id: new_prompt_id(),
-            title: MIGRATED_CUSTOM_TITLE.to_string(),
-            content: trimmed.to_string(),
-            is_default: false,
-        });
-        crate::info!("[prompts] 已从旧配置迁移 1 条自定义提示词");
-    }
-    doc
 }
 
 // ============================================================
@@ -276,8 +256,8 @@ pub struct PromptRepository {
 impl PromptRepository {
     /// 打开仓库：加载 / 迁移 / 损坏恢复都在此完成。
     /// 永不失败——磁盘问题降级为内存文档 + 用户可见提示。
-    pub fn open(dir: PathBuf, legacy_polish_prompt: &str) -> Self {
-        let (doc, notice, read_only_reason) = Self::load_or_init(&dir, legacy_polish_prompt);
+    pub fn open(dir: PathBuf) -> Self {
+        let (doc, notice, read_only_reason) = Self::load_or_init(&dir);
         Self {
             dir,
             state: tokio::sync::Mutex::new(RepoState {
@@ -288,15 +268,12 @@ impl PromptRepository {
         }
     }
 
-    fn load_or_init(
-        dir: &Path,
-        legacy_polish_prompt: &str,
-    ) -> (PromptDocument, Option<String>, Option<String>) {
+    fn load_or_init(dir: &Path) -> (PromptDocument, Option<String>, Option<String>) {
         if let Err(e) = std::fs::create_dir_all(dir) {
             crate::warn!("[prompts] 创建目录失败，本会话修改可能无法持久化: {}", e);
             let reason = "提示词目录不可写，本次会话的修改无法保存".to_string();
             return (
-                migrate_from_legacy(legacy_polish_prompt),
+                default_document(),
                 Some(reason.clone()),
                 Some(reason),
             );
@@ -359,8 +336,8 @@ impl PromptRepository {
             );
         }
 
-        // prompts.json 不存在：执行一次性迁移（F-06.2.2）
-        let doc = migrate_from_legacy(legacy_polish_prompt);
+        // prompts.v2.json 不存在：初始化为内置默认文档，不读取旧提示词文件。
+        let doc = default_document();
         if let Err(e) = atomic_write_document(dir, &doc) {
             // 迁移写入失败：不创建空文件、不标记成功；会话内提供内存默认项，
             // 并进入只读（不可持久化）状态，避免用户误以为已保存
@@ -578,7 +555,7 @@ mod tests {
     #[test]
     fn init_creates_single_default_entry() {
         let dir = test_dir("init");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         let doc = tokio_block(repo.load()).unwrap();
         assert_eq!(doc.schema_version, SCHEMA_VERSION);
         assert_eq!(doc.selected_prompt_id, BUILTIN_DEFAULT_ID);
@@ -591,68 +568,24 @@ mod tests {
         cleanup(&dir);
     }
 
-    // ---------- 迁移（六类输入） ----------
+    // ---------- 旧文件隔离 ----------
 
     #[test]
-    fn migration_empty_and_blank_create_default_only() {
-        for legacy in ["", "   \n\t "] {
-            let dir = test_dir("mig_empty");
-            let repo = PromptRepository::open(dir.clone(), legacy);
-            let doc = tokio_block(repo.load()).unwrap();
-            assert_eq!(doc.prompts.len(), 1, "legacy={:?} 应只创建默认项", legacy);
-            cleanup(&dir);
-        }
-    }
+    fn legacy_prompt_files_are_not_read_or_modified() {
+        let dir = test_dir("ignore_legacy");
+        let legacy_config = dir.join("config.json");
+        let legacy_prompts = dir.join("prompts.json");
+        let config_text = r#"{"polish_prompt":"LEGACY_CONFIG_SENTINEL"}"#;
+        let prompts_text = r#"{"schema_version":1,"selected_prompt_id":"legacy","prompts":[{"id":"legacy","title":"旧提示词","content":"LEGACY_PROMPT_SENTINEL","is_default":true}]}"#;
+        std::fs::write(&legacy_config, config_text).unwrap();
+        std::fs::write(&legacy_prompts, prompts_text).unwrap();
 
-    #[test]
-    fn migration_exact_legacy_default_creates_default_only() {
-        let dir = test_dir("mig_exact");
-        let repo = PromptRepository::open(dir.clone(), LEGACY_DEFAULT_POLISH_PROMPT);
+        let repo = PromptRepository::open(dir.clone());
         let doc = tokio_block(repo.load()).unwrap();
         assert_eq!(doc.prompts.len(), 1);
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn migration_legacy_default_with_whitespace_becomes_custom() {
-        let dir = test_dir("mig_ws");
-        let legacy = format!("  {}  ", LEGACY_DEFAULT_POLISH_PROMPT);
-        let repo = PromptRepository::open(dir.clone(), &legacy);
-        let doc = tokio_block(repo.load()).unwrap();
-        assert_eq!(doc.prompts.len(), 2, "仅首尾空白差异也应迁移为自定义");
-        assert_eq!(doc.prompts[1].title, MIGRATED_CUSTOM_TITLE);
-        assert_eq!(doc.prompts[1].content, LEGACY_DEFAULT_POLISH_PROMPT);
-        assert_eq!(
-            doc.selected_prompt_id, BUILTIN_DEFAULT_ID,
-            "首次迁移不改变选择"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn migration_custom_value_placed_after_default() {
-        let dir = test_dir("mig_custom");
-        let repo = PromptRepository::open(dir.clone(), "请按法律领域术语规整");
-        let doc = tokio_block(repo.load()).unwrap();
-        assert_eq!(doc.prompts.len(), 2);
-        assert_eq!(doc.prompts[0].id, BUILTIN_DEFAULT_ID);
-        assert_eq!(doc.prompts[1].content, "请按法律领域术语规整");
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn migration_runs_only_once() {
-        let dir = test_dir("mig_once");
-        let repo = PromptRepository::open(dir.clone(), "旧自定义内容");
-        drop(repo);
-        // 第二次打开（文件已存在）不得再合并 config.json.polish_prompt
-        let repo2 = PromptRepository::open(dir.clone(), "另一段不应出现的内容");
-        let doc = tokio_block(repo2.load()).unwrap();
-        assert_eq!(doc.prompts.len(), 2);
-        assert!(!doc
-            .prompts
-            .iter()
-            .any(|p| p.content.contains("另一段不应出现的内容")));
+        assert_eq!(doc.prompts[0].content, DEFAULT_POLISH_PROMPT);
+        assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), config_text);
+        assert_eq!(std::fs::read_to_string(&legacy_prompts).unwrap(), prompts_text);
         cleanup(&dir);
     }
 
@@ -661,7 +594,7 @@ mod tests {
     #[tokio::test]
     async fn validation_rejects_bad_inputs() {
         let dir = test_dir("validate");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         assert!(repo.create("", "正文").await.is_err(), "空标题");
         assert!(repo.create("  ", "正文").await.is_err(), "仅空白标题");
         assert!(repo.create("标题", "  ").await.is_err(), "仅空白正文");
@@ -740,7 +673,7 @@ mod tests {
         let main = dir.join(MAIN_FILE);
         let foreign = r#"{"schema_version":99,"selected_prompt_id":"x","prompts":[]}"#;
         std::fs::write(&main, foreign).unwrap();
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         assert!(tokio_block(repo.load()).is_err(), "加载应报无法读取");
         assert!(
             tokio_block(repo.create("新", "正文")).is_err(),
@@ -759,7 +692,7 @@ mod tests {
     #[tokio::test]
     async fn create_inserts_at_front_and_enforces_cap() {
         let dir = test_dir("create");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         for i in 0..7 {
             repo.create(&format!("条目{}", i), &format!("正文{}", i))
                 .await
@@ -780,7 +713,7 @@ mod tests {
     #[tokio::test]
     async fn update_keeps_id_and_order_default_title_immutable() {
         let dir = test_dir("update");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("自定义", "旧正文").await.unwrap();
         let doc = repo.load().await.unwrap();
         let custom_id = doc.prompts[0].id.clone();
@@ -808,7 +741,7 @@ mod tests {
     #[tokio::test]
     async fn delete_rules() {
         let dir = test_dir("delete");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("甲", "正文甲").await.unwrap();
         let doc = repo.load().await.unwrap();
         let custom_id = doc.prompts[0].id.clone();
@@ -829,7 +762,7 @@ mod tests {
     #[tokio::test]
     async fn reorder_rules() {
         let dir = test_dir("reorder");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("甲", "正文甲").await.unwrap();
         repo.create("乙", "正文乙").await.unwrap();
         let doc = repo.load().await.unwrap();
@@ -859,7 +792,7 @@ mod tests {
     #[tokio::test]
     async fn select_requires_existing_id_and_persists() {
         let dir = test_dir("select");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("甲", "正文甲").await.unwrap();
         let doc = repo.load().await.unwrap();
         let custom_id = doc.prompts[0].id.clone();
@@ -867,7 +800,7 @@ mod tests {
         repo.select(&custom_id).await.unwrap();
         drop(repo);
         // 重新打开验证已持久化
-        let repo2 = PromptRepository::open(dir.clone(), "");
+        let repo2 = PromptRepository::open(dir.clone());
         assert_eq!(repo2.load().await.unwrap().selected_prompt_id, custom_id);
         cleanup(&dir);
     }
@@ -877,11 +810,11 @@ mod tests {
     #[tokio::test]
     async fn corrupt_main_recovered_from_backup() {
         let dir = test_dir("recover_bak");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("甲", "正文甲").await.unwrap(); // 此次写入会生成 .bak（默认项版本）
         drop(repo);
         std::fs::write(dir.join(MAIN_FILE), "{not json").unwrap();
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         let doc = repo.load().await.unwrap();
         assert_eq!(doc.prompts.len(), 1, "应恢复为备份版本");
         assert!(
@@ -900,11 +833,11 @@ mod tests {
     #[tokio::test]
     async fn both_corrupt_keeps_evidence_and_rebuilds() {
         let dir = test_dir("recover_both");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         drop(repo);
         std::fs::write(dir.join(MAIN_FILE), "{bad").unwrap();
         std::fs::write(dir.join(BAK_FILE), "{also bad").unwrap();
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         let doc = repo.load().await.unwrap();
         assert_eq!(doc.prompts.len(), 1);
         assert!(repo.take_notice().await.unwrap().contains("重建"));
@@ -923,7 +856,7 @@ mod tests {
         let doc = default_document();
         atomic_write_document(&dir, &doc).unwrap();
         assert!(dir.join(MAIN_FILE).exists());
-        assert!(!dir.join("prompts.json.tmp").exists(), "tmp 不得残留");
+        assert!(!dir.join("prompts.v2.json.tmp").exists(), "tmp 不得残留");
         atomic_write_document(&dir, &doc).unwrap();
         assert!(dir.join(BAK_FILE).exists(), "覆盖写应生成 .bak");
         // 父目录不存在时应干净失败
@@ -937,7 +870,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_writes_serialize_without_lost_updates() {
         let dir = test_dir("concurrent");
-        let repo = std::sync::Arc::new(PromptRepository::open(dir.clone(), ""));
+        let repo = std::sync::Arc::new(PromptRepository::open(dir.clone()));
         let mut handles = Vec::new();
         for i in 0..5 {
             let r = repo.clone();
@@ -986,7 +919,7 @@ mod tests {
     #[tokio::test]
     async fn persistence_failure_keeps_memory_doc_intact() {
         let dir = test_dir("persist_fail");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         repo.create("甲", "正文甲").await.unwrap();
         let before = repo.load().await.unwrap();
         // P0-03 后原子写 tmp 名唯一，无法靠占用固定 tmp 名拦截写盘；
@@ -1043,7 +976,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_select_update_reorder_no_lost_updates() {
         let dir = test_dir("concurrent_mix");
-        let repo = std::sync::Arc::new(PromptRepository::open(dir.clone(), ""));
+        let repo = std::sync::Arc::new(PromptRepository::open(dir.clone()));
         repo.create("甲", "正文甲").await.unwrap();
         repo.create("乙", "正文乙").await.unwrap();
         let ids: Vec<String> = repo
@@ -1104,7 +1037,7 @@ mod tests {
     #[tokio::test]
     async fn error_messages_do_not_leak_content() {
         let dir = test_dir("leak");
-        let repo = PromptRepository::open(dir.clone(), "");
+        let repo = PromptRepository::open(dir.clone());
         let sentinel = "SENTINEL_秘密正文_XYZ";
         let err = repo
             .update("no-such", None, sentinel)

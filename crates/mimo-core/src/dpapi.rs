@@ -11,6 +11,8 @@
 //! - 成功返回后检查输出指针非空，所有成功分支恰好 `LocalFree` 一次；
 //! - 任何路径不记录加密前/解密后的 Key 明文。
 
+use zeroize::{Zeroize, Zeroizing};
+
 /// 用 Windows DPAPI 加密字节数据
 pub fn encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "windows")]
@@ -47,13 +49,21 @@ pub fn encrypt_string(plaintext: &str) -> Result<String, String> {
 }
 
 /// Base64 → 解密字符串
-pub fn decrypt_string(encoded: &str) -> Result<String, String> {
+pub fn decrypt_string(encoded: &str) -> Result<Zeroizing<String>, String> {
     if encoded.is_empty() {
-        return Ok(String::new());
+        return Ok(Zeroizing::new(String::new()));
     }
     let encrypted = crate::base64::base64_decode(encoded)?;
-    let decrypted = decrypt(&encrypted)?;
-    String::from_utf8(decrypted).map_err(|e| format!("UTF-8 decode error: {}", e))
+    let mut decrypted = Zeroizing::new(decrypt(&encrypted)?);
+    let plaintext = match String::from_utf8(std::mem::take(&mut *decrypted)) {
+        Ok(plaintext) => plaintext,
+        Err(error) => {
+            let mut bytes = error.into_bytes();
+            bytes.zeroize();
+            return Err("UTF-8 decode error".to_string());
+        }
+    };
+    Ok(Zeroizing::new(plaintext))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -67,6 +77,7 @@ const UNSUPPORTED_MSG: &str =
 #[cfg(target_os = "windows")]
 mod win {
     use std::ffi::c_void;
+    use zeroize::Zeroize;
 
     // Windows DPAPI structures
     #[repr(C)]
@@ -160,17 +171,32 @@ mod win {
             .map_err(|_| "输入数据过长，超出 DPAPI 单次处理上限 (u32::MAX)".to_string())
     }
 
-    /// 取出 DPAPI 输出：成功分支校验指针非空后拷贝，且恰好 `LocalFree` 一次。
+    struct OutputBlob(DataBlob);
+
+    impl Drop for OutputBlob {
+        fn drop(&mut self) {
+            if self.0.pb_data.is_null() {
+                return;
+            }
+            unsafe {
+                std::slice::from_raw_parts_mut(self.0.pb_data, self.0.cb_data as usize).zeroize();
+                LocalFree(self.0.pb_data as *mut c_void);
+            }
+            self.0.pb_data = std::ptr::null_mut();
+        }
+    }
+
+    /// 取出 DPAPI 输出：复制后清零系统分配缓冲，再由 RAII 恰好释放一次。
     ///
     /// SAFETY: `data_out` 必须是 DPAPI 成功返回的 blob；`cb_data` 字节有效。
     fn take_output(data_out: DataBlob) -> Result<Vec<u8>, String> {
-        if data_out.pb_data.is_null() {
+        let output = OutputBlob(data_out);
+        if output.0.pb_data.is_null() {
             return Err("DPAPI 返回成功但输出指针为空".to_string());
         }
-        let out =
-            unsafe { std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize) }
-                .to_vec();
-        unsafe { LocalFree(data_out.pb_data as *mut c_void) };
+        let out = unsafe {
+            std::slice::from_raw_parts(output.0.pb_data, output.0.cb_data as usize).to_vec()
+        };
         Ok(out)
     }
 
@@ -203,13 +229,13 @@ mod tests {
         let encrypted = encrypt_string(original).unwrap();
         assert_ne!(encrypted, original, "密文不得等于明文");
         let decrypted = decrypt_string(&encrypted).unwrap();
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_str(), original);
     }
 
     #[test]
     fn test_empty_string() {
         assert_eq!(encrypt_string("").unwrap(), "");
-        assert_eq!(decrypt_string("").unwrap(), "");
+        assert_eq!(decrypt_string("").unwrap().as_str(), "");
     }
 
     #[test]

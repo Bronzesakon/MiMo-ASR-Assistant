@@ -188,7 +188,7 @@ impl Audit {
             Some(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
             Some(_) => "ok",
         };
-        json!({"time":chrono::Utc::now().to_rfc3339(), "method":self.method, "task_ids":self.ids,
+        json!({"time":crate::log::utc_timestamp(), "method":self.method, "task_ids":self.ids,
             "settings_fields":self.fields, "result":result})
     }
 

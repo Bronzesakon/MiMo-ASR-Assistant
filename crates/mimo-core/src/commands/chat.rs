@@ -8,7 +8,8 @@ use crate::AppState;
 use crate::api;
 use crate::provider::BAILIAN_QWEN;
 use crate::state::{
-    finish_task, CommandError, PolishErrorPayload, TaggedEmitter, TaskEntry, TaskOperation,
+    finish_task, CommandError, PolishErrorPayload, TaggedEmitter, TaskEntry, TaskEvent,
+    TaskEventPayload, TaskOperation,
 };
 use crate::{cancel, prompt};
 
@@ -16,11 +17,11 @@ use super::StartChatRequest;
 
 // 内置百炼不接收客户端地址或密钥；自定义服务商可以使用同名模型。
 fn is_bailian(params: &super::ApiParams) -> bool {
-    params.model == BAILIAN_QWEN && params.base_url.is_empty() && params.api_key.is_empty()
+    params.model == BAILIAN_QWEN && params.base_url.is_empty() && params.api_key.expose().is_empty()
 }
 
 fn bailian_config(settings: crate::business::Settings) -> Result<api::ApiConfig, String> {
-    if settings.qwen_key.trim().is_empty() {
+    if settings.qwen_key.expose().trim().is_empty() {
         return Err("请先配置百炼 API Key".into());
     }
     // 只复用已按业务空间、地域和官方域名校验并重建的地址，不拼接用户输入。
@@ -87,17 +88,14 @@ pub async fn start_chat(
             finish_task(registry, &file_id, generation, false).await;
             crate::info!("[{}] start_chat 排队等待许可时已取消", file_name);
             // 取消终态事件（P2-05）
-            let _ = handle.task_event(
-                &crate::state::task_event_json(
-                    &file_id,
-                    TaskOperation::Polish,
-                    &run_id,
-                    generation,
-                    crate::state::next_task_event_sequence(),
-                    crate::state::TaskEventKind::Cancelled,
-                    &serde_json::json!({}),
-                ),
-            );
+            let _ = handle.task_event(crate::state::TaskEvent::new(
+                file_id.clone(),
+                TaskOperation::Polish,
+                run_id.clone(),
+                generation,
+                crate::state::next_task_event_sequence(),
+                TaskEventPayload::Cancelled,
+            ));
             return Ok(generation);
         }
     };
@@ -135,17 +133,14 @@ pub async fn start_chat(
             finish_task(registry, &file_id, generation, false).await;
             crate::info!("[{}] start_chat 已取消", file_name);
             // 取消终态事件（P2-05）
-            let _ = handle.task_event(
-                &crate::state::task_event_json(
-                    &file_id,
-                    TaskOperation::Polish,
-                    &run_id,
-                    generation,
-                    crate::state::next_task_event_sequence(),
-                    crate::state::TaskEventKind::Cancelled,
-                    &serde_json::json!({}),
-                ),
-            );
+            let _ = handle.task_event(crate::state::TaskEvent::new(
+                file_id.clone(),
+                TaskOperation::Polish,
+                run_id.clone(),
+                generation,
+                crate::state::next_task_event_sequence(),
+                TaskEventPayload::Cancelled,
+            ));
             return Ok(generation);
         }
         Err(e) => {
@@ -158,20 +153,17 @@ pub async fn start_chat(
                 user_text.len()
             );
             // P2-04：规整失败与转写失败分离
-            let _ = handle.task_event(
-                &crate::state::task_event_json(
-                    &file_id,
-                    TaskOperation::Polish,
-                    &run_id,
-                    generation,
-                    crate::state::next_task_event_sequence(),
-                    crate::state::TaskEventKind::Failed,
-                    &PolishErrorPayload {
-                        error: e.to_string(),
-                        retryable: e.is_retryable(),
-                    },
-                ),
-            );
+            let _ = handle.task_event(crate::state::TaskEvent::new(
+                file_id.clone(),
+                TaskOperation::Polish,
+                run_id.clone(),
+                generation,
+                crate::state::next_task_event_sequence(),
+                TaskEventPayload::from(PolishErrorPayload {
+                    error: e.to_string(),
+                    retryable: e.is_retryable(),
+                }),
+            ));
             return Err(CommandError::new("CHAT_ERR", e.to_string()));
         }
     }
@@ -183,17 +175,14 @@ pub async fn start_chat(
         return Ok(generation);
     }
 
-    let _ = handle.task_event(
-        &crate::state::task_event_json(
-            &file_id,
-            TaskOperation::Polish,
-            &run_id,
-            generation,
-            crate::state::next_task_event_sequence(),
-            crate::state::TaskEventKind::Completed,
-            &serde_json::json!({}),
-        ),
-    );
+    let _ = handle.task_event(crate::state::TaskEvent::new(
+        file_id.clone(),
+        TaskOperation::Polish,
+        run_id.clone(),
+        generation,
+        crate::state::next_task_event_sequence(),
+        TaskEventPayload::Completed(None),
+    ));
     crate::info!("[{}] start_chat 完成", file_name);
     Ok(generation)
 }
@@ -207,7 +196,7 @@ mod tests {
     fn bailian_route_is_distinct_from_custom_models() {
         let mut params = super::super::ApiParams {
             base_url: String::new(),
-            api_key: String::new(),
+            api_key: crate::config_store::SecretString::new(String::new()),
             model: BAILIAN_QWEN.into(),
             language: None,
         };
@@ -215,7 +204,7 @@ mod tests {
         params.base_url = "https://example.com/v1".into();
         assert!(!is_bailian(&params));
         params.base_url.clear();
-        params.api_key = "custom-key".into();
+        params.api_key = crate::config_store::SecretString::new("custom-key".into());
         assert!(!is_bailian(&params));
     }
 
@@ -224,15 +213,15 @@ mod tests {
         let mut settings = Settings::default();
         settings.qwen.workspace_id = "ws-test".into();
         assert!(bailian_config(settings).is_err());
-        let mut settings = Settings { qwen_key: "test-key".into(), ..Default::default() };
+        let mut settings = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
         settings.qwen.region = "ap-southeast-1".into();
         settings.qwen.base_url = "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1".into();
         let cfg = bailian_config(settings).unwrap();
         assert_eq!(cfg.model, "qwen3.8-flash");
-        assert_eq!(cfg.api_key, "test-key");
+        assert_eq!(cfg.api_key.expose(), "test-key");
         assert_eq!(cfg.base_url, "https://ws-test.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
 
-        let mut invalid = Settings { qwen_key: "test-key".into(), ..Default::default() };
+        let mut invalid = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
         invalid.qwen.base_url = "https://ws.cn-beijing.maas.aliyuncs.com.example.org".into();
         let error = bailian_config(invalid).unwrap_err();
         assert!(!error.contains("test-key") && !error.contains("example.org"));

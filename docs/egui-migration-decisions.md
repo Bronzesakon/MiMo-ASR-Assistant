@@ -3,12 +3,51 @@
 ## Phase 2 原生工作区（2026-12-14）
 
 - 已移除 `src-tauri/`。旧后端 38 个 Rust 文件中，19 个原样复用，17 个适配，入口和托盘由 `mimo`、`mimo-ui` 接管。`mimo-core` 统一处理窗口和 MCP 的任务队列。旧前端暂留作功能与测试对照，根工作区不依赖它。
-- 移除后本机 GNU 复测 223/223，严格 Clippy 与 Release 均通过。真实 MiMo 核心链路已通过，窗口内操作待验收。详见[验证范围](verification.md)。
+- 2026-12-14 本轮 UI 完成后，本机 Windows GNU 锁定依赖验证：Core 224/224、UI 13/13；严格 Clippy `-D warnings` 与 Release 构建均通过。原生窗口通过辅助功能树确认标题和五个设置页；视觉截图、拉伸、DPI、真实密钥流程仍未验证。详见[验证范围](verification.md)。
 
-## 迁移前基线
+## 已批准的新架构（2026-12-15；实现状态以验证记录为准）
 
-G0 盘点基准：本地 main `608b766` 加未提交的 Qwen/MCP 工作区。命令清单与行号均指迁移前的基准。
-目标：唯一 Rust workspace；mimo-core 持有业务，mimo-ui 使用 egui，mimo 负责启动。无浏览器、Node、Tauri 或双构建路径。
+- **优先级**：安全与高性能优先，其次是功能健壮性。
+- **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版目标为 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
+- **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是兼容边界，现有外部工具名及参数保持不变，内部由适配层映射。详细工具契约见 [MCP 使用说明](mcp.md)。
+- **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。运行时确认增量不触发全量写盘、终态及时落盘仍待验证。
+- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；当前尚未生成。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
+- 截至 2026-12-15，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。以上为静态代码状态，本轮尚未构建或运行验证。
+
+## 听稿 UI 设计规范与实现状态（2026-12-14）
+
+### 产品与文案
+
+- 显示品牌为「听稿」；用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`，存储文件名与格式按上方已批准架构更新，不读取或迁移旧文件。MCP 外部接口维持现有 JSON-RPC 工具名与参数；内部 Core/UI 强类型化属于目标，当前实现状态见[验证范围](verification.md)。
+- 面向桌面音视频转写与文稿整理；主要路径为导入 → 转写 → 检查原文 → 按需规整 → 导出。语气简短、事实明确；动作放按钮，状态与错误不塞进按钮文案，不显示队列、revision、RPC 等内部术语。
+- 颜色之外必须有文字状态；长路径放详情/提示，错误给出可理解原因；密钥只显示配置状态，不回显。
+
+### 布局与交互规则
+
+- 默认窗口 1200×800，最小 960×640；顶栏 48 pt、底栏 26 pt，侧栏宽度 240–280 pt，剩余宽度给正文；侧栏可拖动，文件行列表使用可见行绘制。
+- 常规间距 4/8/12/16/24 pt；基础控件约 30 pt；设置目标宽 570 pt；圆角不超过 6 pt；正文 14 pt、辅助文字 12 pt。窄窗口以单栏/标签切换优先，宽窗口可并排对照；正文可独立滚动。
+- 原文与规整稿分开复制、滚动和导出；结构化时间轴按需展开 chunk/sentence/word，缺失时间不自行补算。流式文本贴底；用户离开底部后停止追随，可手动回底。
+- Markdown 仅解析本地字符串，当前实现不启用 HTML、图片获取或外链打开；纯文本可切换。内容块按估算高度虚拟化，窗口宽度变化会重新计算布局。
+- 设置按转写、规整、提示词、MCP、通用分组。配置快照密钥字段在进入表单前清空，操作型配置命令只把 revision/theme 等必要结果送回界面；业务设置只提交相对基准变化字段，避免陈旧全表覆盖。
+
+### 视觉 token
+
+- Light/Dark 使用中性画布与面板、蓝色主操作、红色危险动作、绿/橙状态色；状态不可只靠颜色。
+- `design.rs` 集中主题 palette、栏宽、控件高度、面板/文字色与间距；`components.rs` 提供主/次/危险按钮、字段、标题、状态与拖放区；不引入通用大组件库。
+- Light/Dark 对比度与 960–3840 宽度侧栏布局单测已运行并通过；这不等价于真实屏幕色彩、缩放或 WCAG 完整验收。
+
+### 验证边界
+
+2026-12-14 的源码已通过本机 Windows GNU 锁定依赖测试、严格 Clippy 和 Release 构建；这些结果不覆盖 2026-12-15 后的存储与协议改动。GitHub Windows/MSVC CI 尚待本轮触发，CI `setup.exe` 尚未生成。真实窗口截图、resize/最大化、多显示器 DPI、拖放及任务交互、长文本帧时间、空闲工作集和 G2 真实密钥流程仍未验证，G2 尚未通过。辅助功能树读取成功但截图接口判定窗口 hidden/unrendered。详细状态见 [验证范围](verification.md)。本设计规范不等价于验收通过。
+
+
+## G0 迁移盘点与设计决策（历史记录）
+
+> 以下清单以迁移前本地 main `608b766` 加未提交的 Qwen/MCP 工作区为基准；命令清单、框架符号和行号只用于追溯旧代码，不描述当前文件结构。
+>
+> **已撤销的旧发布说明**：旧版 README 对 1.1.4 的“Releases 直接下载原始 EXE、不是 ZIP”描述及其 Release/tag 操作流程不再是本分支发布指引。本分支目标由 CI 生成 NSIS `setup.exe`；当前尚未生成。现行目标与状态以上方“已批准的新架构”为准。
+>
+> 本节其余内容是迁移过程的分析与当时授权记录，不构成当前推送、合并或发布授权。
 
 ## 命令清单（位置均为 src-tauri/src 下的宏行号，按 C > B > A 归类）
 递归扫描 Rust 文件 15,648 行（换行计数）；40 个命令，lib.rs:62 注册 40 个不同名字，双向差集均为空。
@@ -39,8 +78,8 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 2. 次高：commands/transcribe.rs / state.rs 的暂停交接、runId、generation、sequence、片内说话人及结果先于完成事件，必须保持顺序。
 3. 第三：ffmpeg_exe.rs / 打包。迁移资源根时保留安装态路径、SHA-256、图标、manifest 与 Windows 门禁，不能仅删 tauri_build。
 - 选 Tokio 有界 mpsc 单消费者串行处理业务命令，oneshot 回执；AppState 由 Arc 共享，沿用现有锁和事务。业务不等待 UI，合并进度通知，终态与正文可从 core 快照恢复。UI 线程 drain 并请求重绘；不用可能 lag 丢消息的 broadcast 承载唯一结果。
-- 选独立 NSIS：延续现有 Windows 安装形态、静默安装与隔离验证；CI 复核无 WebView2Loader、无浏览器子进程及 ffmpeg 哈希。保留限制外链、禁 HTML 与图片外取。
-- 旧项目文档仅覆盖 MiMo；建议保留工作区 Qwen ASR、百炼 qwen3.8-flash 规整、MCP 与 DPAPI 历史。旧 WebView2 存在性检查需反转，npm 测试需等价迁移。
+- **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前目标与“尚未生成”状态见上方已批准架构。
+- **已撤销的旧数据兼容建议**：迁移初期曾建议沿用旧 DPAPI 历史和旧配置迁移。新架构已明确不读取或迁移 `config.json` / `ENC:`、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json`；旧文件保留不删除。MCP 功能仍保留，但其 JSON-RPC 外部工具名和参数不变。
 - `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui。本次迁移允许用 E 盘 Rust 工具链本地编译运行，同时推送分支执行 CI。未授权合并或发布。
 - 2026-12-14 用户确认 G1 通过，指出原型界面简陋。该确认仅允许进入 Phase 2，不代表外观或内存达标。G2 须独立确认：工作区无 Tauri、全量测试通过，真实密钥完成导入、转写、规整、导出。

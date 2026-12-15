@@ -7,9 +7,9 @@ fn options() -> Options { Options {workspace_id:"ws-test".into(),..Options::defa
 #[test]
 fn workspace_required_only_at_start_and_key_is_independent() {
     assert!(Options::default().validate().is_ok());
-    assert!(Session::new(Options::default(),"key".into()).is_err());
-    assert!(Session::new(options(),String::new()).is_err());
-    assert!(Session::new(options(),"key\r\nsecret".into()).is_err());
+    assert!(Session::new(Options::default(),crate::config_store::SecretString::new("key".into())).is_err());
+    assert!(Session::new(options(),crate::config_store::SecretString::new(String::new())).is_err());
+    assert!(Session::new(options(),crate::config_store::SecretString::new("key\r\nsecret".into())).is_err());
     let mut opt=options();
     for base in ["http://localhost", "https://ws-test.cn-beijing.maas.aliyuncs.com.evil", "https://foo@ws-test.cn-beijing.maas.aliyuncs.com", "https://ws-test.ap-southeast-1.maas.aliyuncs.com", "https://ws-test.cn-beijing.maas.aliyuncs.com/?key=x"] {
         opt.base_url=base.into();assert!(opt.validate().is_err());
@@ -87,7 +87,7 @@ async fn pause_keeps_result_and_options() {
     entry.phase=TaskPhase::PauseRequested;
     let generation=entry.generation;
     registry.try_register("f",entry).await.unwrap();
-    let mut session=Session::new(options(),"key".into()).unwrap();
+    let mut session=Session::new(options(),crate::config_store::SecretString::new("key".into())).unwrap();
     session.result.text="第一片".into();
     let ck=PauseCheckpoint{last_completed:1,total_slices:2};
     assert!(registry.commit_pause("f",generation,ck,Some(session)).await);

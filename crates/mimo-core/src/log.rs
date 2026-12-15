@@ -14,14 +14,71 @@
 //! - P7-02：大小轮转（单文件 5 MiB）+ 保留策略（最多 10 个文件、目录总量 ≤ 50 MiB）；
 //!   启动时只扫描严格匹配 `mimo_YYYYMMDD_HHMMSS[_N].log` 的普通文件，不误删其他文件。
 
-use chrono::Local;
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[repr(C)]
+#[derive(Default)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    #[link_name = "GetLocalTime"]
+    fn get_local_time(time: *mut WinSystemTime);
+    #[link_name = "GetSystemTime"]
+    fn get_system_time(time: *mut WinSystemTime);
+}
+
+fn windows_time(local: bool) -> WinSystemTime {
+    let mut time = WinSystemTime::default();
+    // SAFETY: WinSystemTime matches the documented SYSTEMTIME layout.
+    unsafe {
+        if local {
+            get_local_time(&mut time);
+        } else {
+            get_system_time(&mut time);
+        }
+    }
+    time
+}
+
+pub(crate) fn local_timestamp() -> String {
+    let now = windows_time(true);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", now.year, now.month, now.day, now.hour, now.minute, now.second, now.milliseconds)
+}
+
+pub(crate) fn local_file_stamp() -> String {
+    let now = windows_time(true);
+    format!("{:04}{:02}{:02}_{:02}{:02}{:02}", now.year, now.month, now.day, now.hour, now.minute, now.second)
+}
+
+pub(crate) fn utc_timestamp() -> String {
+    let now = windows_time(false);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", now.year, now.month, now.day, now.hour, now.minute, now.second, now.milliseconds)
+}
+
+pub(crate) fn utc_compact_timestamp() -> String {
+    let now = windows_time(false);
+    format!("{:04}{:02}{:02}T{:02}{:02}{:02}.{:03}Z", now.year, now.month, now.day, now.hour, now.minute, now.second, now.milliseconds)
+}
+
+pub(crate) fn unix_micros() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros()
+}
 
 /// 攒批 flush 阈值：每 64 条或距上次 flush 超过 1 秒
 const FLUSH_EVERY: u32 = 64;
@@ -98,8 +155,7 @@ fn is_application_log_name(name: &str) -> bool {
 
 /// 生成一个不冲突的下一个日志文件路径（`mimo_已存在则追加 _N` 序号）
 fn next_log_path(log_dir: &Path) -> PathBuf {
-    let now = Local::now();
-    let base = format!("mimo_{}", now.format("%Y%m%d_%H%M%S"));
+    let base = format!("mimo_{}", local_file_stamp());
     let mut candidate = log_dir.join(format!("{}.log", base));
     let mut n = 1;
     while candidate.exists() {
@@ -275,14 +331,9 @@ pub fn log(level: &str, msg: &str) {
         return;
     }
 
-    let now = Local::now();
+    let now = local_timestamp();
     // B-09：时间戳含日期（%Y-%m-%d %H:%M:%S），消除跨午夜歧义
-    let line = format!(
-        "[{}] [{}] {}\n",
-        now.format("%Y-%m-%d %H:%M:%S%.3f"),
-        level,
-        msg
-    );
+    let line = format!("[{}] [{}] {}\n", now, level, msg);
 
     // 输出到控制台
     print!("{}", line);
@@ -410,6 +461,25 @@ macro_rules! debug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_timestamps_keep_log_and_rfc3339_formats() {
+        let local = local_timestamp();
+        assert_eq!(local.len(), 23);
+        assert_eq!(&local[4..5], "-");
+        assert_eq!(&local[10..11], " ");
+        assert_eq!(&local[19..20], ".");
+
+        let utc = utc_timestamp();
+        assert_eq!(utc.len(), 24);
+        assert!(utc.ends_with('Z'));
+        assert_eq!(&utc[10..11], "T");
+
+        let compact = utc_compact_timestamp();
+        assert_eq!(compact.len(), 20);
+        assert!(compact.ends_with('Z'));
+        assert!(unix_micros() > 0);
+    }
 
     /// 测试专用隔离目录
     fn test_dir(tag: &str) -> PathBuf {

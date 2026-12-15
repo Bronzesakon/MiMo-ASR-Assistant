@@ -3,7 +3,7 @@
 
 use crate::AppState;
 
-use crate::prompt_store::PromptDocument;
+pub use crate::prompt_store::{PromptDocument, PromptEntry, MAX_PROMPTS};
 
 /// 加载提示词文档；若存在一次性恢复/持久化提示，经事件转发给前端展示
 pub async fn load_prompts(handle: std::sync::Arc<AppState>) -> Result<PromptDocument, String> {

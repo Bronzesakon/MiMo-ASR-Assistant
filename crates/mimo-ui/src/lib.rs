@@ -1,11 +1,17 @@
+mod app;
+mod components;
+mod design;
 mod desktop;
+mod file_list;
+mod markdown;
+mod preferences;
+mod workspace;
+
 use eframe::egui;
 
 fn icon() -> Result<egui::IconData, Box<dyn std::error::Error + Send + Sync>> {
     Ok(eframe::icon_data::from_png_bytes(include_bytes!("../../../resources/icon.png"))?)
 }
-
-mod app;
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(_instance) = desktop::claim_instance()? else {return Ok(())};

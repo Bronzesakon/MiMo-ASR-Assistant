@@ -14,29 +14,24 @@ use crate::{api, cancel};
 // ============================================================
 
 /// 任务操作类型（转写 / 规整）。
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskOperation {
     Transcription,
     Polish,
 }
 
-/// 任务事件类型。
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum TaskEventKind {
-    Started,
-    Stage,
-    Progress,
-    Chunk,
-    Paused,
-    Completed,
-    Cancelled,
-    Failed,
+impl TaskOperation {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Transcription => "transcription",
+            Self::Polish => "polish",
+        }
+    }
 }
 
 /// 转写错误事件载荷（P2-04：与规整错误分离）。
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptionErrorPayload {
     pub error: String,
@@ -45,7 +40,7 @@ pub struct TranscriptionErrorPayload {
 }
 
 /// 规整错误事件载荷。
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PolishErrorPayload {
     pub error: String,
@@ -53,7 +48,7 @@ pub struct PolishErrorPayload {
 }
 
 /// 恢复断点（P1-04：后端权威保存与校验）。
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PauseCheckpoint {
     pub last_completed: u32,
@@ -63,6 +58,91 @@ pub struct PauseCheckpoint {
 impl PauseCheckpoint {
     pub fn is_valid(&self) -> bool {
         self.last_completed <= self.total_slices
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TaskEvent {
+    pub(crate) schema_version: u8,
+    pub(crate) file_id: String,
+    pub(crate) operation: TaskOperation,
+    pub(crate) run_id: String,
+    pub(crate) generation: u64,
+    pub(crate) sequence: u64,
+    pub(crate) payload: TaskEventPayload,
+}
+
+impl TaskEvent {
+    pub(crate) fn new(
+        file_id: impl Into<String>,
+        operation: TaskOperation,
+        run_id: impl Into<String>,
+        generation: u64,
+        sequence: u64,
+        payload: TaskEventPayload,
+    ) -> Self {
+        Self {
+            schema_version: 1,
+            file_id: file_id.into(),
+            operation,
+            run_id: run_id.into(),
+            generation,
+            sequence,
+            payload,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TaskEventPayload {
+    Started,
+    Stage(TaskStagePayload),
+    Progress(TaskProgressPayload),
+    Chunk(String),
+    Paused(PauseCheckpoint),
+    Completed(Option<String>),
+    Cancelled,
+    Failed(TaskFailurePayload),
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TaskStagePayload {
+    pub(crate) stage: Option<crate::queue::TaskStage>,
+    pub(crate) slice: Option<u32>,
+    pub(crate) total: Option<u32>,
+    pub(crate) elapsed: Option<f64>,
+    pub(crate) upload_speed: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TaskProgressPayload {
+    pub(crate) current: u64,
+    pub(crate) total: u64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) enum TaskFailurePayload {
+    Transcription(TranscriptionErrorPayload),
+    Polish(PolishErrorPayload),
+}
+
+impl From<PauseCheckpoint> for TaskEventPayload {
+    fn from(checkpoint: PauseCheckpoint) -> Self {
+        Self::Paused(checkpoint)
+    }
+}
+
+impl From<TranscriptionErrorPayload> for TaskEventPayload {
+    fn from(error: TranscriptionErrorPayload) -> Self {
+        Self::Failed(TaskFailurePayload::Transcription(error))
+    }
+}
+
+impl From<PolishErrorPayload> for TaskEventPayload {
+    fn from(error: PolishErrorPayload) -> Self {
+        Self::Failed(TaskFailurePayload::Polish(error))
     }
 }
 
@@ -121,18 +201,16 @@ impl api::Emitter for TaggedEmitter {
         if event == "token-update" {
             return self.handle.tokens(&self.file_id, &self.run_id, payload);
         }
-        // chunk 事件：统一信封，payload 为 { text }
         let seq = self.next_sequence();
-        let envelope = task_event_json(
-            &self.file_id,
-            self.operation,
-            &self.run_id,
-            self.generation,
-            seq,
-            TaskEventKind::Chunk,
-            &serde_json::json!({ "text": payload }),
-        );
-        self.handle.task_event(&envelope)
+        self.handle
+            .task_event(TaskEvent::new(
+                self.file_id.clone(),
+                self.operation,
+                self.run_id.clone(),
+                self.generation,
+                seq,
+                TaskEventPayload::Chunk(payload.to_owned()),
+            ))
             .map_err(|e| e.to_string())?;
         if let Some(output) = &self.output {
             output
@@ -359,16 +437,12 @@ pub async fn finish_task(
     removed
 }
 
-/// 事件发射辅助：构造统一信封并 emit；失败记录 event kind + runId + generation。
+/// 事件发射辅助：提交统一任务事件；失败记录 event name + runId + generation。
 /// 终态发射失败时任务真实 outcome 保持原值，前端依靠 invoke outcome 或 snapshot 对账。
-pub fn emit_task_event(
-    handle: &std::sync::Arc<AppState>,
-    event_name: &str,
-    envelope: &str,
-    run_id: &str,
-    generation: u64,
-) {
-    if let Err(e) = handle.task_event(envelope) {
+pub(crate) fn emit_task_event(handle: &std::sync::Arc<AppState>, event_name: &str, event: TaskEvent) {
+    let run_id = event.run_id.clone();
+    let generation = event.generation;
+    if let Err(e) = handle.task_event(event) {
         crate::warn!(
             "[event] 发射失败 kind={} runId={} generation={}: {}",
             event_name,
@@ -377,29 +451,4 @@ pub fn emit_task_event(
             e
         );
     }
-}
-
-/// 构造统一任务事件信封的 JSON 字符串。
-/// 信封字段固定为 `schemaVersion/fileId/operation/runId/generation/sequence/kind/payload`，
-/// `payload` 按引用序列化，泛型仅需 `Serialize`，无需 `Clone`。
-pub fn task_event_json<T: Serialize>(
-    file_id: &str,
-    operation: TaskOperation,
-    run_id: &str,
-    generation: u64,
-    sequence: u64,
-    kind: TaskEventKind,
-    payload: &T,
-) -> String {
-    serde_json::to_string(&serde_json::json!({
-        "schemaVersion": 1,
-        "fileId": file_id,
-        "operation": operation,
-        "runId": run_id,
-        "generation": generation,
-        "sequence": sequence,
-        "kind": kind,
-        "payload": payload,
-    }))
-    .unwrap_or_else(|_| "{}".to_string())
 }

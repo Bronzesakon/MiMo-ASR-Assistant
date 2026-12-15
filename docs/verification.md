@@ -1,8 +1,27 @@
 # 验证范围
 
-2026-12-14，Windows x64，`rewrite/egui`。G1 已确认，G2 尚待窗口内人工验收。下列结果按验证对象区分。
+2026-12-14，Windows x64，`rewrite/egui`。G1 已确认，G2 尚未通过，仍待窗口内人工验收。下列结果按验证对象区分。
 
-## 原生工作区
+## 当前实现状态（2026-12-15；静态检视，本轮尚未构建或运行测试）
+
+- 源码已切换到 `%APPDATA%\com.mimo.asr.assistant` 下的 `settings.v2.dpapi`、`history.v2.dpapi` 与 `prompts.v2.json`。旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json` 不读取、不迁移、不删除；旧路径的源码引用仅用于隔离测试。
+- Core 队列与历史使用 `Command`、`Receipt`、`TaskRecord`、`TaskSummary`、`TaskDetail` 等 Rust 类型；UI 队列、记录详情、偏好设置和提示词边界也已切换到强类型 API。MCP JSON-RPC 在适配层保留既有工具名与参数，设置 patch 在进入仓库事务前解析为类型。
+- 历史 schema 为 2。损坏或不支持的版本拒绝覆盖；普通流式 delta 不触发全量 DPAPI 写盘，终态与关键操作保存，不新增周期性 checkpoint。此处是代码检视，不是运行时测量。
+- worker、AppState 与 Queue 之间的任务事件使用 Rust typed event；SSE/API 网络事件边界继续按协议处理字符串。
+- `.github/workflows/ci.yml` 已配置 Windows 定向 RustSec 与 NSIS `setup.exe` artifact-only 手动触发；尚未推送或运行，CI、安装启动、ffmpeg 转码及卸载检查结果待 runner 实测。G2 仍需用户独立确认。
+
+## 本轮原生 UI 与构建验证（2026-12-14）
+
+- 已落代码：听稿品牌、egui 设计 token、可搜索文件列表、工作区状态操作、原文/规整稿/时间轴视图、提示词与五类设置。Markdown 只解析本地文本；图片显示屏蔽占位，HTML 作为普通文本显示，不取外链或加载图片。
+- Windows GNU 锁定依赖离线验证：`cargo check -p mimo-ui --offline --locked --target x86_64-pc-windows-gnu` 通过且 0 warning；`cargo test --workspace --offline --locked --target x86_64-pc-windows-gnu` 通过，Core 224/224、UI 13/13；`cargo clippy --workspace --all-targets --offline --locked --target x86_64-pc-windows-gnu -- -D warnings` 通过；`cargo build --workspace --release --offline --locked --target x86_64-pc-windows-gnu` 通过。
+- Release EXE：`target/x86_64-pc-windows-gnu/release/mimo-asr-assistant.exe`，10,060,800 字节。旧 `target/G2/mimo-asr-assistant.exe` 保持 8,734,720 字节，未覆盖；两者哈希以本节下次更新时的实测为准。
+- 已启动新 Release EXE。辅助功能树确认原生窗口标题“听稿”、空态导入入口、转写/规整/提示词/MCP/通用设置页可打开；设置中密钥只呈现配置状态，本次未输入或保存密钥。窗口截图接口返回“hidden or unrendered”，因此配色、排版和图标视觉效果未能截图核验。
+- 尚未实测：真实文件选择与拖放、转写/规整/导出完整 GUI 链路、窗口拉伸、多显示器 DPI、托盘恢复、长文本帧时间、空闲 CPU/内存、AccessKit 屏幕阅读器体验，以及 MSVC runner 上的 CI 结果。`cargo audit 0.22.2 --deny warnings` 已加载 1,644 条公告并扫描 468 个锁定依赖，但以退出码 1 结束：发现 `chrono 0.4.46`、`zbus_names 4.3.5`、`zvariant 5.15.1`、`zvariant_derive 5.15.1` 四条 unmaintained 公告；同时 crates.io 撤回状态检查多次超时，审计未通过且不完整，详见 [SECURITY.md](../SECURITY.md)。
+- `.github/workflows/ci.yml` 已改为原生 workspace 检查、RustSec 审计和 CI NSIS `setup.exe` 安装器；package job 等待 Rust 检查与安全审计通过。尚未推送或在 GitHub runner 上执行，`setup.exe` 尚未生成或发布。G2 尚未通过，仍需用户独立确认；真实服务商 Key 流程不以本地单测或代码存在替代。
+
+## 前序迁移验证（历史记录）
+
+以下记录来自 2026-12-14 本轮 UI 改动之前的迁移阶段；当前测试计数与窗口状态以本节上方为准。
 
 - [59c8f7c 的 Windows CI](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49226074307) 通过。MSVC 与本机 GNU 均通过工作区测试 223/223、全目标 Clippy `-D warnings` 和 Release 构建。旧后端 217 个测试名均出现在新编译清单中。其余 6 项覆盖 Roaming 路径、共用目录导出、8.3 短名、队列、事件和历史恢复。
 - 移除 `src-tauri/` 后，本机 GNU 用锁定依赖离线复跑工作区测试 223/223、全目标严格 Clippy 和 Release，均通过。验收 EXE 与构建结果的 SHA-256 同为 `7f0a322b3774d5f77f56891864f5713138a3f37da32e74440e26e1bd2b7a1d18`。上面的 CI 链接对应移除前的提交。
@@ -10,7 +29,9 @@
 - 首轮 MSVC 测试有两项输入校验失败。本机用同一目录的长名和短名复现，修正后两种路径各通过原有 6 项输出测试。新增短名与硬链接回归也已通过。工作区逐层固定目录句柄，以父目录和文件的最终路径核对名称。
 - 本机 `target/G2/mimo-asr-assistant.exe` 为 GNU Release，8,734,720 字节。配套 `resources/ffmpeg.exe` 的 SHA-256 为 `563b70c1ddd42bcddf3b5edabacec2fdd0edb61d81175b2816a922135723ba47`。未制作安装包。
 
-## 真实账号与窗口
+## 历史验证：旧存储、真实账号与窗口（2026-12-14；不代表批准的新架构）
+
+以下结果是在新存储决策获批前，针对旧代码及隔离副本进行的历史验证；它不表示新版会读取或迁移这些旧文件。
 
 - 用旧安装版 `config.json`、`prompts.json` 的隔离副本验证 DPAPI 解密、服务商和模型选择、提示词数量及选中项。旧日志目录不存在，未做日志副本迁移。临时副本和合成录音均已清理。
 - 用 12.65 秒合成中文录音验证捆绑 ffmpeg 转为 16 kHz 单声道 16-bit WAV。通过核心队列导入，使用 MiMo 转写和旧配置选中的规整模型。转写 42 字符，规整 46 字符，两者均命中 4 个预设关键词。TXT 回读及加密历史与规整稿一致。该次检查共耗时 7.83 秒，含本地处理和网络请求。测试使用预设保存路径，未操作窗口内文件对话框。密钥用于服务商 HTTPS 鉴权，未在测试输出中回显。

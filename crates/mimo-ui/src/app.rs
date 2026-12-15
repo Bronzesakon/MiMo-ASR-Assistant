@@ -1,19 +1,16 @@
-use crate::desktop;
-use eframe::egui::{self, ViewportCommand};
-use mimo_core::{business_get, business_set, dispatch, fs, settings, AppState, Desktop, Paths};
-use serde_json::{json, Value};
-use std::{
-    path::PathBuf,
-    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
-    time::{Duration, Instant},
-};
+use crate::{components, design, desktop, file_list::{Action as ListAction, FileList}, preferences, workspace::{Action as WorkspaceAction, TaskAction as WorkspaceTaskAction, Workspace}};
+use eframe::egui::{self, RichText, ViewportCommand};
+use mimo_core::{dispatch, fs, AppState, Command, Desktop, ImportItem, Paths, QueueSnapshot, Receipt, TaskDetail, TaskStatus, TaskSummary};
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, Instant}};
 
 enum Message {
-    Snapshot(String, Vec<Value>, Value),
-    Selected(String),
-    Key(String),
+    Snapshot(String, Vec<TaskSummary>, QueueSnapshot, Option<TaskDetail>),
     Notice(String),
     RefreshFailed(String),
+    Selected(String),
+    SettingsReady(Box<preferences::Preferences>),
+    SettingsFailed(String),
+    OpenSettingsProvider(String),
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -25,305 +22,198 @@ pub struct App {
     _tray: tray_icon::TrayIcon,
     quit: Arc<AtomicBool>,
     selected: String,
-    files: Vec<Value>,
-    record: Value,
+    files: Vec<TaskSummary>,
+    queue: QueueSnapshot,
+    record: Option<TaskDetail>,
     notice: String,
     refreshing: bool,
     refresh_pending: Arc<AtomicBool>,
     next_refresh: Instant,
-    settings: Option<Preferences>,
-}
-
-struct Preferences {
-    business: Value,
-    provider: String,
-    key: String,
+    settings: Option<preferences::Preferences>,
+    settings_loading: bool,
+    pending_key_provider: Option<String>,
+    file_list: FileList,
+    workspace: Workspace,
+    pending: bool,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, Error> {
         desktop::fonts(&cc.egui_ctx)?;
+        design::install(&cc.egui_ctx);
         let quit = Arc::new(AtomicBool::new(false));
         let tray = desktop::tray(cc, quit.clone())?;
         let (tx, rx) = mpsc::channel();
         let ctx = cc.egui_ctx.clone();
-        let keys = tx.clone();
         let notices = tx.clone();
+        let key_requests = tx.clone();
         let wake = ctx.clone();
         let notify = ctx.clone();
         let refresh_pending = Arc::new(AtomicBool::new(true));
         let pending = refresh_pending.clone();
         let desktop = Desktop {
             save: |name, ext| rfd::FileDialog::new().set_file_name(name).add_filter(ext, &[ext]).save_file(),
-            confirm: |what| rfd::MessageDialog::new().set_title("MiMo · MCP 操作确认")
-                .set_description(what).set_buttons(rfd::MessageButtons::OkCancel).show() == rfd::MessageDialogResult::Ok,
+            confirm: |what| rfd::MessageDialog::new().set_title("听稿 · 操作确认").set_description(what).set_buttons(rfd::MessageButtons::OkCancel).show() == rfd::MessageDialogResult::Ok,
             request_key: Box::new(move |provider| {
-                keys.send(Message::Key(provider)).map_err(|_| "窗口已关闭")?;
+                let _ = key_requests.send(Message::OpenSettingsProvider(provider));
                 wake.send_viewport_cmd(ViewportCommand::Visible(true));
                 wake.send_viewport_cmd(ViewportCommand::Focus);
                 wake.request_repaint();
                 Ok(())
             }),
-            notice: Box::new(move |text| {
-                let _ = notices.send(Message::Notice(text));
-                notify.request_repaint();
-            }),
-            repaint: Box::new(move || {
-                if !pending.swap(true, Ordering::AcqRel) { ctx.request_repaint(); }
-            }),
+            notice: Box::new(move |text| { let _ = notices.send(Message::Notice(text)); notify.request_repaint(); }),
+            repaint: Box::new(move || { if !pending.swap(true, Ordering::AcqRel) { ctx.request_repaint(); } }),
         };
         let core = AppState::open(Paths::installed()?, desktop)?;
-        Ok(Self { core, tx, rx, _tray: tray, quit, selected: String::new(), files: Vec::new(),
-            record: Value::Null, notice: String::new(), refreshing: false, refresh_pending, next_refresh: Instant::now(), settings: None })
+        Ok(Self {
+            core, tx, rx, _tray: tray, quit, selected: String::new(), files: Vec::new(),
+            queue: QueueSnapshot { concurrency: 1, running: Vec::new(), queued: Vec::new() }, record: None,
+            notice: String::new(), refreshing: false, refresh_pending, next_refresh: Instant::now(), settings: None,
+            settings_loading:false, pending_key_provider:None,
+            file_list: FileList::default(), workspace: Workspace::default(), pending: false,
+        })
     }
 
     fn submit<F>(&self, ctx: &egui::Context, work: F)
     where F: std::future::Future<Output = Result<Message, String>> + Send + 'static {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let _ = tx.send(work.await.unwrap_or_else(Message::Notice));
-            ctx.request_repaint();
-        });
+        tokio::spawn(async move { let _ = tx.send(work.await.unwrap_or_else(Message::Notice)); ctx.request_repaint(); });
     }
 
     fn import(&self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         let core = self.core.clone();
         self.submit(ctx, async move {
-            if paths.is_empty() || paths.len() > mimo_core::constants::MAX_IMPORT_BATCH {
-                return Err("请检查导入数量".into());
-            }
-            let mut items = Vec::new();
+            if paths.is_empty() || paths.len() > mimo_core::constants::MAX_IMPORT_BATCH { return Err("请检查导入数量".into()); }
+            let mut items = Vec::with_capacity(paths.len());
             for path in paths {
                 let meta = tokio::fs::metadata(&path).await.map_err(|_| "文件不可读")?;
-                if !meta.is_file() { return Err("请拖入媒体文件".into()); }
+                if !meta.is_file() { return Err("请选择普通媒体文件".into()); }
                 let path = path.into_os_string().into_string().map_err(|_| "文件名无法转换")?;
                 let duration = fs::get_audio_duration(core.clone(), path.clone()).await.unwrap_or_default();
-                items.push(json!({"path":path,"size":meta.len(),"duration":duration}));
+                items.push(ImportItem { path, size: meta.len(), duration });
             }
-            let rows = dispatch(&core,"import",json!({"items":items})).await?;
-            let rows = rows.as_array().ok_or("导入回执无效")?;
-            let first = rows.iter().find(|r| r["duplicate"] != true).or_else(|| rows.first()).ok_or("未导入文件")?;
-            Ok(Message::Selected(first["id"].as_str().ok_or("缺少文件编号")?.into()))
+            let receipt = dispatch(&core, Command::Import(items)).await?;
+            let Receipt::Admissions(rows) = receipt else { return Err("导入回执格式错误".into()); };
+            let first = rows.iter().find(|row| row.duplicate != Some(true)).or_else(|| rows.first()).ok_or("没有导入文件")?;
+            Ok(Message::Selected(first.summary.id.clone()))
         });
     }
 
-    fn action(&self, ctx: &egui::Context, name: &'static str, action: &str) {
-        let args = json!({"id": self.selected, "action": action});
-        let core = self.core.clone();
-        self.submit(ctx, async move {
-            dispatch(&core, name, args).await?;
-            Ok(Message::Notice(String::new()))
-        });
+    fn action(&mut self, ctx:&egui::Context, command:Command) {
+        self.pending=true;
+        let core=self.core.clone();
+        self.submit(ctx,async move {dispatch(&core,command).await?;Ok(Message::Notice(String::new()))});
     }
 
-    fn refresh(&mut self, ctx: &egui::Context) {
+    fn export(&self, ctx:&egui::Context, format:&str, field:&str) {
+        let Some(record)=self.record.clone() else{return};
+        let name=record.summary.name.as_deref().unwrap_or("转写").to_owned();
+        let content=if field.is_empty(){serde_json::to_string(&record).unwrap_or_default()}else{match field{"text"=>record.text.unwrap_or_default(),"polished_text"=>record.polished_text.unwrap_or_default(),_=>String::new()}};
+        let kind=match format {"txt"=>fs::ExportFormat::Txt,"md"=>fs::ExportFormat::Md,_=>fs::ExportFormat::Json};
+        let core=self.core.clone();
+        self.submit(ctx,async move {let path=fs::export_file(core,content,name,kind).await?;Ok(Message::Notice(if path.is_some(){"已导出".into()}else{String::new()}))});
+    }
+
+    fn refresh(&mut self, ctx:&egui::Context) {
         if self.refreshing || !self.refresh_pending.load(Ordering::Acquire) { return; }
-        if let Some(delay) = self.next_refresh.checked_duration_since(Instant::now()) {
-            ctx.request_repaint_after(delay);
-            return;
-        }
-        self.refresh_pending.store(false, Ordering::Release);
-        self.refreshing = true;
-        let core = self.core.clone();
-        let id = self.selected.clone();
-        self.submit(ctx, async move {
-            let snapshot = async {
-                let list = dispatch(&core, "records", json!({})).await?;
-                let Value::Array(rows) = list else { return Err("记录格式错误".into()) };
-                let selected = rows.iter().find(|r| r["id"] == id).or_else(|| rows.first());
-                let detail = match selected {
-                    Some(row) => dispatch(&core, "records", json!({"id":row["id"]})).await?,
-                    None => Value::Null,
+        if let Some(delay)=self.next_refresh.checked_duration_since(Instant::now()){ctx.request_repaint_after(delay);return;}
+        self.refresh_pending.store(false,Ordering::Release);self.refreshing=true;
+        let core=self.core.clone();let id=self.selected.clone();
+        self.submit(ctx,async move {
+            let snapshot=async {
+                let queue=match dispatch(&core,Command::Queue).await? { Receipt::Queue(queue)=>queue, _=>return Err("队列快照格式错误".into()) };
+                let rows=match dispatch(&core,Command::Records(None)).await? { Receipt::Records(rows)=>rows, _=>return Err("记录列表格式错误".into()) };
+                let selected=rows.iter().find(|row|row.id==id).or_else(||rows.first());
+                let detail=match selected {
+                    Some(row)=>match dispatch(&core,Command::Records(Some(row.id.clone()))).await? { Receipt::Record(record)=>Some(record), _=>return Err("记录详情格式错误".into()) },
+                    None=>None,
                 };
-                Ok(Message::Snapshot(id, rows, detail))
+                Ok(Message::Snapshot(id,rows,queue,detail))
             }.await;
             Ok(snapshot.unwrap_or_else(Message::RefreshFailed))
         });
     }
 
-    fn export(&self, ctx: &egui::Context, format: fs::ExportFormat, field: &str) {
-        let name = self.record["name"].as_str().unwrap_or("转写").to_owned();
-        let content = if field.is_empty() { self.record.to_string() } else { self.record[field].as_str().unwrap_or_default().to_owned() };
-        let core = self.core.clone();
-        self.submit(ctx, async move {
-            let saved = fs::export_file(core, content, name, format).await?;
-            Ok(Message::Notice(if saved.is_some() { "已导出".into() } else { String::new() }))
+    fn open_settings(&mut self, ctx:&egui::Context, provider:Option<String>) {
+        if let Some(settings)=&mut self.settings {
+            if let Some(provider)=provider { settings.focus_key_provider(provider); }
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(provider)=provider { self.pending_key_provider=Some(provider); }
+        if self.settings_loading { return; }
+        self.settings_loading=true;
+        let core=self.core.clone();let tx=self.tx.clone();let ctx=ctx.clone();
+        tokio::spawn(async move {
+            match preferences::Preferences::load(core,None).await {
+                Ok(settings) => { let _ = tx.send(Message::SettingsReady(Box::new(settings))); }
+                Err(error) => { let _ = tx.send(Message::SettingsFailed(error)); }
+            }
+            ctx.request_repaint();
         });
+        self.pending=true;
     }
 
-    fn preferences(&mut self, provider: &str) {
-        match business_get(self.core.clone()) {
-            Ok(business) => self.settings = Some(Preferences {business, provider:provider.into(), key:String::new()}),
-            Err(e) => self.notice = e,
-        }
+    fn handle_list(&mut self, ctx:&egui::Context, actions:Vec<ListAction>) {
+        for action in actions {match action {
+            ListAction::Import=>if let Some(paths)=rfd::FileDialog::new().add_filter("音视频",mimo_core::constants::IMPORT_EXTENSIONS).pick_files(){self.import(ctx,paths)},
+            ListAction::Select(id)=>{self.selected=id;self.record=None;self.refresh_pending.store(true,Ordering::Release);self.next_refresh=Instant::now();}
+            ListAction::Remove(id)=>{if rfd::MessageDialog::new().set_title("听稿 · 移除记录").set_description("移除记录会取消进行中的任务，但不会删除磁盘上的源文件。继续吗？").set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{self.action(ctx,Command::Remove{id});}},
+        }}
     }
 
-    fn show_settings(&mut self, ctx: &egui::Context) {
-        let Some(form) = &mut self.settings else {return};
-        let mut open = true;
-        let mut save = false;
-        egui::Window::new("设置").default_width(500.).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("转写服务");
-                for (id, label) in [("mimo","MiMo"),("qwen","百炼 Flash 3.1")] {
-                    ui.selectable_value(&mut form.business["provider"], json!(id), label);
-                }
-            });
-            let q = &mut form.business["qwen"];
-            ui.horizontal(|ui| {
-                ui.label("百炼地域");
-                ui.selectable_value(&mut q["region"],json!("cn-beijing"),"北京");
-                ui.selectable_value(&mut q["region"],json!("ap-southeast-1"),"新加坡");
-            });
-            for (k,label) in [("workspace_id","Workspace ID"),("base_url","Base URL")] {
-                ui.horizontal(|ui| {
-                    ui.label(label);
-                    if let Value::String(v) = &mut q[k] {ui.text_edit_singleline(v);}
-                });
-            }
-            if let Value::Bool(on) = &mut q["speaker_diarization_enabled"] {
-                ui.checkbox(on,"说话人分离（开启时不支持方言保留与语言提示）");
-            }
-            ui.separator();
-            ui.label("更新密钥");
-            ui.horizontal(|ui| {
-                for (id,label) in [("qwen","百炼"),("mimo-api","MiMo API"),("mimo-token-plan","MiMo Token Plan")] {
-                    if ui.selectable_label(form.provider==id,label).clicked() && form.provider!=id {
-                        form.provider=id.into(); form.key.clear();
-                    }
-                }
-            });
-            ui.add(egui::TextEdit::singleline(&mut form.key).password(true).hint_text("留空保留现有密钥"));
-            ui.separator();
-            if let Value::Bool(on) = &mut form.business["mcp_enabled"] {ui.checkbox(on,"允许本机 MCP 调用");}
-            if let Value::String(path) = &mut form.business["workspace"] {
-                ui.horizontal(|ui| {
-                    ui.label("授权目录");
-                    ui.text_edit_singleline(path);
-                    if ui.button("浏览").clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() { *path=dir.display().to_string(); }
-                    }
-                });
-            }
-            save=ui.button("保存设置").clicked();
-        });
-        if !open { self.settings=None; return; }
-        if save {
-            let form=self.settings.take().unwrap();
-            let core=self.core.clone();
-            self.submit(ctx,async move {
-                let b=form.business;
-                let mut patch=json!({"provider":b["provider"],"qwen":b["qwen"],"workspace":b["workspace"],"mcp_enabled":b["mcp_enabled"]});
-                if form.provider=="qwen" && !form.key.is_empty() {patch["qwen_key"]=json!(form.key);}
-                business_set(core.clone(),patch)?;
-                if form.provider!="qwen" && !form.key.is_empty() {
-                    let snapshot=core.config.snapshot().await;
-                    settings::set_provider_key(&core.config,snapshot.revision,form.provider,form.key).await.map_err(|e|e.message)?;
-                }
-                Ok(Message::Notice("设置已保存".into()))
-            });
-        }
-    }
+    fn handle_workspace(&mut self,ctx:&egui::Context,actions:Vec<WorkspaceAction>){for action in actions {match action {
+        WorkspaceAction::Import=>if let Some(paths)=rfd::FileDialog::new().add_filter("音视频",mimo_core::constants::IMPORT_EXTENSIONS).pick_files(){self.import(ctx,paths)},
+        WorkspaceAction::Task(op)=>{let id=self.selected.clone();let command=match op{WorkspaceTaskAction::Pause=>Command::TaskPause{id},WorkspaceTaskAction::Resume=>Command::TaskResume{id},WorkspaceTaskAction::Retry=>Command::TaskRetry{id},WorkspaceTaskAction::Cancel=>Command::TaskCancel{id}};self.action(ctx,command)},
+        WorkspaceAction::Polish=>self.action(ctx,Command::Polish{id:self.selected.clone(),prompt_id:None}),
+        WorkspaceAction::CancelPolish=>self.action(ctx,Command::CancelPolish{id:self.selected.clone()}),
+        WorkspaceAction::Export(format,field)=>self.export(ctx,format,field),
+        WorkspaceAction::Remove=>self.action(ctx,Command::Remove{id:self.selected.clone()}),
+    }}}
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn logic(&mut self,ctx:&egui::Context,frame:&mut eframe::Frame){
         if self.quit.load(Ordering::Acquire) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|i|i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if let Some(window)=frame.winit_window(){window.set_visible(false);}
+            if let Some(settings)=&mut self.settings { settings.clear_sensitive_inputs(); }
+            self.pending_key_provider=None;
+            if let Some(window)=frame.winit_window() { window.set_visible(false); }
         }
-        while let Ok(msg)=self.rx.try_recv(){
-            match msg {
-                Message::Snapshot(requested, files, record)=> {
-                    self.refreshing=false;
-                    if requested != self.selected { continue; }
-                    self.files=files;
-                    if self.selected.is_empty() || record["id"]==self.selected || !self.files.iter().any(|r|r["id"]==self.selected) {
-                        self.selected=record["id"].as_str().unwrap_or_default().into();
-                        self.record=record;
-                    }
-                    self.next_refresh=Instant::now()+Duration::from_millis(200);
-                }
-                Message::Notice(msg)=>self.notice=msg,
-                Message::RefreshFailed(e)=>{
-                    self.refreshing=false; self.notice=e;
-                    self.refresh_pending.store(true, Ordering::Release);
-                    self.next_refresh=Instant::now()+Duration::from_secs(1);
-                }
-                Message::Selected(id)=>{
-                    self.selected=id; self.record=Value::Null;
-                    self.refresh_pending.store(true, Ordering::Release);
-                    self.next_refresh=Instant::now();
-                }
-                Message::Key(provider)=>self.preferences(&provider),
-            }
-        }
+        while let Ok(message)=self.rx.try_recv(){match message {
+            Message::Snapshot(requested,files,queue,record)=>{self.refreshing=false;self.pending=false;if requested!=self.selected{continue;}self.files=files;self.queue=queue;if self.selected.is_empty()||record.as_ref().is_some_and(|r|r.summary.id==self.selected)||!self.files.iter().any(|r|r.id==self.selected){self.selected=record.as_ref().map(|r|r.summary.id.clone()).unwrap_or_default();self.record=record;}self.next_refresh=Instant::now()+Duration::from_millis(250);}
+            Message::Notice(text)=>{self.notice=text;self.pending=false;self.refresh_pending.store(true,Ordering::Release);}
+            Message::RefreshFailed(error)=>{self.refreshing=false;self.pending=false;self.notice=error;self.refresh_pending.store(true,Ordering::Release);self.next_refresh=Instant::now()+Duration::from_secs(1);}
+            Message::Selected(id)=>{self.selected=id;self.record=None;self.pending=false;self.refresh_pending.store(true,Ordering::Release);self.next_refresh=Instant::now();}
+            Message::SettingsReady(mut settings)=>{self.settings_loading=false;self.pending=false;if let Some(provider)=self.pending_key_provider.take(){settings.focus_key_provider(provider);}self.settings=Some(*settings);}
+            Message::SettingsFailed(error)=>{self.settings_loading=false;self.pending=false;self.pending_key_provider=None;self.notice=error;}
+            Message::OpenSettingsProvider(provider)=>self.open_settings(ctx,Some(provider)),
+        }}
         self.refresh(ctx);
     }
 
-    fn ui(&mut self, ui:&mut egui::Ui, _frame:&mut eframe::Frame) {
+    fn ui(&mut self,ui:&mut egui::Ui,_frame:&mut eframe::Frame){
         let ctx=ui.ctx().clone();
-        let files=ctx.input(|i|i.raw.dropped_files.iter().map(|file|file.path().to_owned()).collect::<Vec<_>>());
-        if !files.is_empty(){self.import(&ctx,files);}
-        egui::Frame::new().inner_margin(14).show(ui,|ui| {
-            ui.horizontal(|ui| {
-                ui.heading("MiMo");
-                ui.separator();
-                if ui.button("导入文件").clicked(){
-                    if let Some(paths)=rfd::FileDialog::new().add_filter("音视频",mimo_core::constants::IMPORT_EXTENSIONS).pick_files(){self.import(&ctx,paths);}
-                }
-                if ui.button("设置").clicked(){self.preferences("qwen");}
-                ui.label(&self.notice);
-            });
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(egui::vec2(260.,ui.available_height()),egui::Layout::top_down(egui::Align::Min),|ui|{
-                    ui.heading("文件");
-                    egui::ScrollArea::vertical().id_salt("files").show(ui,|ui|{
-                        for f in &self.files {
-                            let label=format!("{}   {}%",f["name"].as_str().unwrap_or_default(),f["progress"].as_u64().unwrap_or_default());
-                            if ui.add(egui::Button::selectable(f["id"]==self.selected,label).truncate()).clicked(){
-                                self.selected=f["id"].as_str().unwrap_or_default().into();
-                                self.record=Value::Null;
-                                self.next_refresh=Instant::now();
-                                self.refresh_pending.store(true, Ordering::Release);
-                                ctx.request_repaint();
-                            }
-                        }
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui|{
-                    let r=&self.record;
-                    if r.is_null(){ui.label("请选择音视频文件");return;}
-                    let status=r["status"].as_str().unwrap_or_default();
-                    let idle=matches!(status,"waiting"|"completed"|"failed"|"cancelled");
-                    let has_text=r["text"].as_str().is_some_and(|t|!t.is_empty());
-                    let polished=r["polished_text"].as_str().is_some_and(|t|!t.is_empty());
-                    ui.horizontal_wrapped(|ui|{
-                        for (enabled,label,name,action) in [(idle,"转写","task","retry"),(status=="transcribing","暂停","task","pause"),(status=="paused","恢复","task","resume"),(idle&&has_text,"规整","polish",""),(!idle,"取消",if status=="polishing"{"cancel_polish"}else{"task"},"cancel")] {
-                            if ui.add_enabled(enabled,egui::Button::new(label)).clicked(){self.action(&ctx,name,action);}
-                        }
-                        if ui.add_enabled(has_text,egui::Button::new("导出原文")).clicked(){self.export(&ctx,fs::ExportFormat::Txt,"text");}
-                        if ui.add_enabled(polished,egui::Button::new("导出规整稿")).clicked(){self.export(&ctx,fs::ExportFormat::Md,"polished_text");}
-                        if ui.add_enabled(has_text,egui::Button::new("导出 JSON")).clicked(){self.export(&ctx,fs::ExportFormat::Json,"");}
-                    });
-                    ui.label(r["error"].as_str().unwrap_or(status));
-                    ui.separator();
-                    ui.columns(2,|cols|{
-                        for (col,(k,label)) in cols.iter_mut().zip([("text","转写原文"),("polished_text","规整稿")]) {
-                            col.heading(label);
-                            egui::ScrollArea::vertical().id_salt(k).stick_to_bottom(true).show(col,|ui|{
-                                ui.add(egui::Label::new(r[k].as_str().unwrap_or_default()).wrap().selectable(true));
-                            });
-                        }
-                    });
-                });
-            });
-        });
-        self.show_settings(&ctx);
+        design::apply(&ctx,self.settings.as_ref().and_then(|s|s.theme()).map(|s|design::Theme::parse(&s)).unwrap_or(design::Theme::System));
+        let dropped=ctx.input(|i|i.raw.dropped_files.iter().map(|f|f.path().to_owned()).collect::<Vec<_>>());if self.settings.is_none()&&!dropped.is_empty(){self.import(&ctx,dropped);}
+        egui::Panel::top("toolbar").exact_size(design::TOOLBAR).show(ui,|ui|{ui.horizontal_centered(|ui|{
+            ui.add(egui::Label::new(RichText::new("听稿").size(18.0).strong()));
+            if components::primary(ui,"导入文件").clicked(){if let Some(paths)=rfd::FileDialog::new().add_filter("音视频",mimo_core::constants::IMPORT_EXTENSIONS).pick_files(){self.import(&ctx,paths);}}
+            let current=self.record.as_ref().and_then(|r|r.summary.name.as_deref()).or_else(||self.files.iter().find(|f|f.id==self.selected).and_then(|f|f.name.as_deref().or(f.filename.as_deref()))).unwrap_or("");
+            if !current.is_empty(){ui.add(egui::Label::new(RichText::new(current).weak()).truncate());}
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if components::icon_button(ui,"⚙","设置").clicked(){self.open_settings(&ctx,None);}
+            if self.pending{ui.spinner();}else if !self.notice.is_empty(){components::muted(ui,&self.notice);}});
+        });});
+        egui::Panel::bottom("statusbar").exact_size(design::STATUSBAR).show(ui,|ui|{ui.horizontal_centered(|ui|{
+            components::muted(ui,&format!("{} 个文件",self.files.len()));
+            let running=self.queue.running.iter().filter(|f|matches!(f.status,Some(TaskStatus::Processing|TaskStatus::Transcribing|TaskStatus::Polishing))).count();if running>0{components::muted(ui,&format!("{} 个进行中",running));}
+        });});
+        let width=ui.available_width();let sidebar=design::sidebar_width(width);
+        egui::Panel::left("files").resizable(true).default_size(sidebar).min_size(design::SIDEBAR_NARROW).max_size(design::SIDEBAR).show(ui,|ui|{let actions=self.file_list.show(ui,&self.files,&self.selected);self.handle_list(&ctx,actions);});
+            egui::CentralPanel::default().show(ui,|ui|{let actions=self.workspace.show(ui,self.record.as_ref(),self.pending);self.handle_workspace(&ctx,actions);});
+        if let Some(settings)=&mut self.settings {let keep=settings.show(&ctx,&self.core);if !keep{self.settings=None;}}
     }
 }

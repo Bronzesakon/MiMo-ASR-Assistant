@@ -24,14 +24,14 @@ pub(crate) const OVERLAP: u32 = 1;
 pub(crate) const MAX_WAV: usize = MAX_SECONDS as usize * 32000 + 4096;
 pub(crate) const MAX_ENCODED: usize = MAX_WAV.div_ceil(3) * 4;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Context {
     pub user: String,
     pub assistant: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct Options {
     pub region: String,
@@ -147,15 +147,15 @@ pub(crate) struct FlashResult {
 pub(crate) struct Session {
     options: Options,
     url: String,
-    key: String,
+    key: crate::config_store::SecretString,
     pub result: FlashResult,
 }
 
 impl Session {
-    pub fn new(options: Options, key: String) -> Result<Self,String> {
+    pub fn new(options: Options, key: crate::config_store::SecretString) -> Result<Self,String> {
         options.validate()?;
         let url = options.endpoint()?.ok_or("请填写 Flash 工作空间 ID 或官方地址")?;
-        if key.is_empty() || !key.bytes().all(|c| c.is_ascii_graphic()) { return Err("请配置有效的 Flash API Key".into()); }
+        if key.expose().is_empty() || !key.expose().bytes().all(|c| c.is_ascii_graphic()) { return Err("请配置有效的 Flash API Key".into()); }
         let result = FlashResult { model: MODEL, parameters:options.parameters(), duration_ms:0, usage:Usage::default(), text:String::new(), chunks:vec![] };
         Ok(Self { options, url, key, result })
     }
@@ -180,7 +180,7 @@ impl Session {
         let ep = tokio::task::spawn_blocking(move || endpoint::validate_endpoint(&raw, endpoint::EndpointPolicy::DEFAULT)).await
             .map_err(|_|ApiError::Http("Flash 域名解析失败".into()))?
             .map_err(|_|ApiError::Http("Flash 地址不可用，请检查网络和工作空间".into()))?;
-        let mut request = api::http_client().post(ep.url().clone()).bearer_auth(&self.key).json(body);
+        let mut request = api::http_client().post(ep.url().clone()).bearer_auth(self.key.expose()).json(body);
         if self.options.sse { request = request.header("X-DashScope-SSE", "enable"); }
         let response = request.send().await.map_err(|_|ApiError::Http("Flash 连接失败，请检查网络".into()))?;
         response::read(response, self.options.speaker_diarization_enabled).await

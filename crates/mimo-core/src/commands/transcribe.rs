@@ -9,8 +9,9 @@ use crate::AppState;
 
 use crate::api::{self};
 use crate::state::{
-    finish_task, CommandError, PauseCheckpoint, TaggedEmitter, TaskEntry, TaskOperation, TaskPhase,
-    TaskRegistry,
+    finish_task, CommandError, PauseCheckpoint, TaggedEmitter, TaskEntry, TaskEvent,
+    TaskEventPayload, TaskOperation, TaskPhase, TaskProgressPayload, TaskRegistry,
+    TaskStagePayload,
 };
 use crate::{audio, cancel, constants, rate_limiter, qwen};
 
@@ -50,35 +51,22 @@ impl Envelope {
         crate::state::next_task_event_sequence()
     }
 
-    fn emit<T: serde::Serialize>(
-        &self,
-        event: &str,
-        kind: crate::state::TaskEventKind,
-        payload: &T,
-    ) {
-        let seq = self.next();
-        let envelope = crate::state::task_event_json(
-            &self.file_id,
+    fn emit(&self, event_name: &str, payload: impl Into<TaskEventPayload>) {
+        let event = TaskEvent::new(
+            self.file_id.clone(),
             self.operation,
-            &self.run_id,
+            self.run_id.clone(),
             self.generation,
-            seq,
-            kind,
-            payload,
+            self.next(),
+            payload.into(),
         );
-        crate::state::emit_task_event(
-            &self.handle,
-            event,
-            &envelope,
-            &self.run_id,
-            self.generation,
-        );
+        crate::state::emit_task_event(&self.handle, event_name, event);
     }
     async fn complete(&self,registry:&TaskRegistry,flash:Option<qwen::Session>) -> Result<(),CommandError> {
         let text=if let Some(session)=flash {
             if self.handle.flash(&self.file_id, &self.run_id, self.generation, &session.result).is_err() {
                 let error="Flash 结果发送失败";
-                self.emit("transcription-error",crate::state::TaskEventKind::Failed,&crate::state::TranscriptionErrorPayload {
+                self.emit("transcription-error", crate::state::TranscriptionErrorPayload {
                     error:error.into(),retryable:false,checkpoint_valid:false,
                 });
                 finish_task(registry,&self.file_id,self.generation,true).await;
@@ -89,7 +77,10 @@ impl Envelope {
             registry.take_output(&self.file_id,self.generation).await
         };
         finish_task(registry,&self.file_id,self.generation,true).await;
-        self.emit("transcription-complete",crate::state::TaskEventKind::Completed,&serde_json::json!({"text":text}));
+        self.emit(
+            "transcription-complete",
+            TaskEventPayload::Completed(Some(text)),
+        );
         Ok(())
     }
 }
@@ -113,7 +104,7 @@ pub async fn cancel_task(
     handle: std::sync::Arc<AppState>,
     file_id: String,
     file_name: String,
-    operation: String,
+    operation: TaskOperation,
     run_id: String,
     generation: u64,
 ) -> Result<(), CommandError> {
@@ -133,7 +124,7 @@ pub async fn cancel_task(
             "任务代际不匹配，无法取消",
         ));
     }
-    let op = TaskOperation::from_str(&operation);
+    let op = operation;
     if entry.operation != op {
         return Err(CommandError::new("NOT_FOUND", "未找到匹配的操作类型任务"));
     }
@@ -145,7 +136,7 @@ pub async fn cancel_task(
     crate::info!(
         "[{}] 任务已取消请求: operation={}, generation={}, phase={:?}",
         file_name,
-        operation,
+        operation.as_str(),
         actual_generation,
         if paused { "paused" } else { "running" }
     );
@@ -267,12 +258,12 @@ pub async fn resume_transcription(
     handle: std::sync::Arc<AppState>,
     file_id: String,
     file_name: String,
-    operation: String,
+    operation: TaskOperation,
     run_id: String,
     api_params: ApiParams,
 ) -> Result<u64, CommandError> {
     let registry = &handle.registry;
-    let op = TaskOperation::from_str(&operation);
+    let op = operation;
 
     // 读取暂停条目的 checkpoint 与 temp 路径（锁内克隆，不先 remove）
     let (temp_path, checkpoint, old_generation, previous_output) = {
@@ -380,19 +371,17 @@ pub async fn resume_transcription(
         if token.is_cancelled() {
             crate::info!("[{}] resume_transcription 已取消", file_name);
             finish_task(registry, &file_id, generation, true).await;
-            envelope.emit(
-                "transcription-cancelled",
-                crate::state::TaskEventKind::Cancelled,
-                &serde_json::json!({}),
-            );
+            envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
             return Ok(generation);
         }
 
         // 发射分片进度（统一信封）
         envelope.emit(
             "transcription-progress",
-            crate::state::TaskEventKind::Progress,
-            &serde_json::json!({ "current": index, "total": total }),
+            TaskEventPayload::Progress(TaskProgressPayload {
+                current: u64::from(index),
+                total: u64::from(total),
+            }),
         );
 
         let slice = match audio::encode_slice_to_data_url(slice_path,index,*start_sec,flash.is_some()) {
@@ -403,8 +392,7 @@ pub async fn resume_transcription(
                 finish_task(registry, &file_id, generation, true).await;
                 envelope.emit(
                     "transcription-error",
-                    crate::state::TaskEventKind::Failed,
-                    &crate::state::TranscriptionErrorPayload {
+                    crate::state::TranscriptionErrorPayload {
                         error: err_msg.clone(),
                         retryable: false,
                         checkpoint_valid: false,
@@ -419,11 +407,7 @@ pub async fn resume_transcription(
             Err(_) => {
                 crate::info!("[{}] resume 排队等待许可时已取消", file_name);
                 finish_task(registry, &file_id, generation, true).await;
-                envelope.emit(
-                    "transcription-cancelled",
-                    crate::state::TaskEventKind::Cancelled,
-                    &serde_json::json!({}),
-                );
+                envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
                 return Ok(generation);
             }
         };
@@ -442,11 +426,7 @@ pub async fn resume_transcription(
                     index
                 );
                 finish_task(registry, &file_id, generation, true).await;
-                envelope.emit(
-                    "transcription-cancelled",
-                    crate::state::TaskEventKind::Cancelled,
-                    &serde_json::json!({}),
-                );
+                envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
                 return Ok(generation);
             }
             Err(e) => {
@@ -454,8 +434,7 @@ pub async fn resume_transcription(
                 finish_task(registry, &file_id, generation, true).await;
                 envelope.emit(
                     "transcription-error",
-                    crate::state::TaskEventKind::Failed,
-                    &crate::state::TranscriptionErrorPayload {
+                    crate::state::TranscriptionErrorPayload {
                         error: e.to_string(),
                         retryable: e.is_retryable(),
                         checkpoint_valid: false,
@@ -474,10 +453,12 @@ pub async fn resume_transcription(
         };
         envelope.emit(
             "status-update",
-            crate::state::TaskEventKind::Stage,
-            &serde_json::json!({
-                "slice": index, "total": total,
-                "elapsed": elapsed_s, "upload_speed": upload_speed,
+            TaskEventPayload::Stage(TaskStagePayload {
+                slice: Some(index),
+                total: Some(total),
+                elapsed: Some(elapsed_s),
+                upload_speed: Some(upload_speed),
+                ..Default::default()
             }),
         );
 
@@ -493,20 +474,12 @@ pub async fn resume_transcription(
             {
                 if token.is_cancelled() {
                     finish_task(registry, &file_id, generation, true).await;
-                    envelope.emit(
-                        "transcription-cancelled",
-                        crate::state::TaskEventKind::Cancelled,
-                        &serde_json::json!({}),
-                    );
+                    envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
                     return Ok(generation);
                 }
                 return Err(CommandError::new("PAUSE_RACE", "暂停状态已变化"));
             }
-            envelope.emit(
-                "transcription-paused",
-                crate::state::TaskEventKind::Paused,
-                &ck,
-            );
+            envelope.emit("transcription-paused", ck.clone());
             crate::info!(
                 "[{}] resume_transcription 已暂停 (分片 {}/{})",
                 file_name,
@@ -519,11 +492,7 @@ pub async fn resume_transcription(
 
     if token.is_cancelled() {
         finish_task(registry, &file_id, generation, true).await;
-        envelope.emit(
-            "transcription-cancelled",
-            crate::state::TaskEventKind::Cancelled,
-            &serde_json::json!({}),
-        );
+        envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
         return Ok(generation);
     }
 
@@ -541,7 +510,7 @@ pub async fn process_and_transcribe(
     handle: std::sync::Arc<AppState>,
     file_id: String,
     file_path: String,
-    operation: String,
+    operation: TaskOperation,
     run_id: String,
     api_params: ApiParams,
 ) -> Result<u64, CommandError> {
@@ -552,7 +521,7 @@ pub async fn process_and_transcribe(
         .unwrap_or_else(|| file_id.clone());
     crate::info!("[{}] process_and_transcribe 开始", file_name);
 
-    let op = TaskOperation::from_str(&operation);
+    let op = operation;
     let config: api::ApiConfig = api_params.into();
     let limiter = &handle.asr;
     let registry = &handle.registry;
@@ -587,7 +556,7 @@ pub async fn process_and_transcribe(
     let (_input_guard,mut flash,slice_sec)=match prepared {
         Ok(p)=>p,
         Err(error)=>{
-            envelope.emit("transcription-error",crate::state::TaskEventKind::Failed,&crate::state::TranscriptionErrorPayload {
+            envelope.emit("transcription-error", crate::state::TranscriptionErrorPayload {
                 error:error.clone(),retryable:false,checkpoint_valid:false,
             });
             finish_task(registry,&file_id,generation,false).await;
@@ -599,8 +568,7 @@ pub async fn process_and_transcribe(
         let err_msg = format!("文件不存在: {}", file_path);
         envelope.emit(
             "transcription-error",
-            crate::state::TaskEventKind::Failed,
-            &crate::state::TranscriptionErrorPayload {
+            crate::state::TranscriptionErrorPayload {
                 error: err_msg.clone(),
                 retryable: false,
                 checkpoint_valid: false,
@@ -613,8 +581,10 @@ pub async fn process_and_transcribe(
     // "转码中"阶段
     envelope.emit(
         "process-status",
-        crate::state::TaskEventKind::Stage,
-        &serde_json::json!({ "stage": "转码中" }),
+        TaskEventPayload::Stage(TaskStagePayload {
+            stage: Some(crate::queue::TaskStage::Transcoding),
+            ..Default::default()
+        }),
     );
 
     // 创建任务临时目录并登记（P4-03：元数据落盘成功后登记）
@@ -630,8 +600,7 @@ pub async fn process_and_transcribe(
             crate::error!("[{}] {}", file_name, err_msg);
             envelope.emit(
                 "transcription-error",
-                crate::state::TaskEventKind::Failed,
-                &crate::state::TranscriptionErrorPayload {
+                crate::state::TranscriptionErrorPayload {
                     error: err_msg.clone(),
                     retryable: false,
                     checkpoint_valid: false,
@@ -654,8 +623,7 @@ pub async fn process_and_transcribe(
             crate::error!("[{}] {}", file_name, err_msg);
             envelope.emit(
                 "transcription-error",
-                crate::state::TaskEventKind::Failed,
-                &crate::state::TranscriptionErrorPayload {
+                crate::state::TranscriptionErrorPayload {
                     error: err_msg.clone(),
                     retryable: false,
                     checkpoint_valid: false,
@@ -690,8 +658,10 @@ pub async fn process_and_transcribe(
     // "分片中"阶段
     envelope.emit(
         "process-status",
-        crate::state::TaskEventKind::Stage,
-        &serde_json::json!({ "stage": "分片中" }),
+        TaskEventPayload::Stage(TaskStagePayload {
+            stage: Some(crate::queue::TaskStage::Slicing),
+            ..Default::default()
+        }),
     );
 
     // 逐片接收并立即发送 API
@@ -708,8 +678,10 @@ pub async fn process_and_transcribe(
 
         envelope.emit(
             "transcription-progress",
-            crate::state::TaskEventKind::Progress,
-            &serde_json::json!({ "current": index, "total": total }),
+            TaskEventPayload::Progress(TaskProgressPayload {
+                current: u64::from(index),
+                total: u64::from(total),
+            }),
         );
         crate::info!(
             "[{}] 分片 {} 已进入上传流程 ({}/{})",
@@ -756,8 +728,7 @@ pub async fn process_and_transcribe(
                 );
                 envelope.emit(
                     "transcription-error",
-                    crate::state::TaskEventKind::Failed,
-                    &crate::state::TranscriptionErrorPayload {
+                    crate::state::TranscriptionErrorPayload {
                         error: e.to_string(),
                         retryable: e.is_retryable(),
                         checkpoint_valid: false,
@@ -782,8 +753,7 @@ pub async fn process_and_transcribe(
                     let err_msg = format!("音频转码失败: {}", join_err);
                     envelope.emit(
                         "transcription-error",
-                        crate::state::TaskEventKind::Failed,
-                        &crate::state::TranscriptionErrorPayload {
+                        crate::state::TranscriptionErrorPayload {
                             error: err_msg.clone(),
                             retryable: false,
                             checkpoint_valid: false,
@@ -797,8 +767,7 @@ pub async fn process_and_transcribe(
                     let err_msg = format!("音频转码失败: {}", convert_err);
                     envelope.emit(
                         "transcription-error",
-                        crate::state::TaskEventKind::Failed,
-                        &crate::state::TranscriptionErrorPayload {
+                        crate::state::TranscriptionErrorPayload {
                             error: err_msg.clone(),
                             retryable: false,
                             checkpoint_valid: false,
@@ -811,11 +780,7 @@ pub async fn process_and_transcribe(
                     // 取消已置位：执行取消终结，不发送暂停事件
                     if token.is_cancelled() {
                         finish_task(registry, &file_id, generation, true).await;
-                        envelope.emit(
-                            "transcription-cancelled",
-                            crate::state::TaskEventKind::Cancelled,
-                            &serde_json::json!({}),
-                        );
+                        envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
                         return Ok(generation);
                     }
                     // actual_total 必须等于成功切片任务返回值（P1-01）
@@ -825,8 +790,7 @@ pub async fn process_and_transcribe(
                             let error = "Flash 暂停切片不完整，请重新转写";
                             envelope.emit(
                                 "transcription-error",
-                                crate::state::TaskEventKind::Failed,
-                                &crate::state::TranscriptionErrorPayload {
+                                crate::state::TranscriptionErrorPayload {
                                     error: error.into(),
                                     retryable: false,
                                     checkpoint_valid: false,
@@ -851,18 +815,10 @@ pub async fn process_and_transcribe(
                         .await
                     {
                         finish_task(registry, &file_id, generation, true).await;
-                        envelope.emit(
-                            "transcription-cancelled",
-                            crate::state::TaskEventKind::Cancelled,
-                            &serde_json::json!({}),
-                        );
+                        envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
                         return Ok(generation);
                     }
-                    envelope.emit(
-                        "transcription-paused",
-                        crate::state::TaskEventKind::Paused,
-                        &ck,
-                    );
+                    envelope.emit("transcription-paused", ck.clone());
                     crate::info!("[{}] 已暂停 (分片 {}/{})", file_name, index, actual_total);
                     return Ok(generation);
                 }
@@ -876,11 +832,7 @@ pub async fn process_and_transcribe(
     let is_cancelled = token.is_cancelled();
     if is_cancelled {
         finish_task(registry, &file_id, generation, true).await;
-        envelope.emit(
-            "transcription-cancelled",
-            crate::state::TaskEventKind::Cancelled,
-            &serde_json::json!({}),
-        );
+        envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
         crate::info!("[{}] process_and_transcribe 已取消", file_name);
         return Ok(generation);
     }
@@ -891,8 +843,7 @@ pub async fn process_and_transcribe(
             let err_msg = format!("音频转码失败: {}", join_err);
             envelope.emit(
                 "transcription-error",
-                crate::state::TaskEventKind::Failed,
-                &crate::state::TranscriptionErrorPayload {
+                crate::state::TranscriptionErrorPayload {
                     error: err_msg.clone(),
                     retryable: false,
                     checkpoint_valid: false,
@@ -906,8 +857,7 @@ pub async fn process_and_transcribe(
             let err_msg = format!("音频转码失败: {}", convert_err);
             envelope.emit(
                 "transcription-error",
-                crate::state::TaskEventKind::Failed,
-                &crate::state::TranscriptionErrorPayload {
+                crate::state::TranscriptionErrorPayload {
                     error: err_msg.clone(),
                     retryable: false,
                     checkpoint_valid: false,
@@ -921,26 +871,11 @@ pub async fn process_and_transcribe(
 
     if token.is_cancelled() {
         finish_task(registry, &file_id, generation, true).await;
-        envelope.emit(
-            "transcription-cancelled",
-            crate::state::TaskEventKind::Cancelled,
-            &serde_json::json!({}),
-        );
+        envelope.emit("transcription-cancelled", TaskEventPayload::Cancelled);
         return Ok(generation);
     }
 
     envelope.complete(registry,flash).await?;
     crate::info!("[{}] process_and_transcribe 完成", file_name);
     Ok(generation)
-}
-
-/// 从字符串解析任务操作类型（兼容前端传参）。
-impl TaskOperation {
-    pub fn from_str(s: &str) -> TaskOperation {
-        if s == "polish" {
-            TaskOperation::Polish
-        } else {
-            TaskOperation::Transcription
-        }
-    }
 }

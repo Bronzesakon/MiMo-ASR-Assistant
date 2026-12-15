@@ -29,8 +29,16 @@ mod tools;
 pub mod wav_codec;
 
 pub use commands::{capabilities, config as settings, fs, prompts, transcribe::cleanup_file_temp};
-pub use business::{business_get, business_set};
-pub use queue::dispatch;
+pub use business::{
+    business_get, business_set, business_snapshot, business_update, business_update_typed,
+    business_update_with_key, BusinessSettingsPatch, BusinessSettingsSnapshot, QwenOptionsPatch,
+};
+pub use qwen::{Context as QwenContext, Options as QwenOptions};
+pub use queue::{
+    dispatch, AdmissionReceipt, Command, FlashChunk, FlashParameters, FlashSentence, FlashSnapshot,
+    FlashUsage, FlashWord, ImportItem, PolishStage, QueueSnapshot, Receipt, SpeakerRef, SubmitItem,
+    TaskDetail, TaskOperation, TaskRecord, TaskSource, TaskStage, TaskStatus, TaskSummary,
+};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, Notify};
 
@@ -69,7 +77,7 @@ pub struct Desktop {
 pub struct AppState {
     paths: Paths,
     desktop: Desktop,
-    pub config: config_store::ConfigRepository,
+    pub config: config_store::SettingsRepository,
     prompts: prompt_store::PromptRepository,
     asr: rate_limiter::AsrRateLimiter,
     chat: rate_limiter::ChatRateLimiter,
@@ -95,8 +103,8 @@ impl AppState {
     }
 
     fn create(paths: Paths, desktop: Desktop) -> Result<Arc<Self>,String> {
-        let config = config_store::ConfigRepository::init(&paths);
-        let prompts = prompt_store::PromptRepository::open(paths.config.clone(), &config.initial_polish_prompt());
+        let config = config_store::SettingsRepository::init(&paths);
+        let prompts = prompt_store::PromptRepository::open(paths.config.clone());
         let ffmpeg = ffmpeg_exe::FfmpegBin::resolve(&paths.resources).map_err(|e| {
             warn!("捆绑 ffmpeg.exe 不可用，转码与媒体时长探测功能将被禁用: {}", e);
         }).ok();

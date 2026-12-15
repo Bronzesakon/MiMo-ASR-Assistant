@@ -1,235 +1,399 @@
 //! One writer for manual and MCP jobs. Workers have one coalescing mailbox per run;
 //! the wakeup is expendable, the accumulated text, metadata and terminal event are not.
 use crate::{business, commands::{self, transcribe, ApiParams}, provider, AppState};
-use serde_json::{json, Value};
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}, time::Duration};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 mod records;
 #[cfg(test)]
 mod tests;
-use records::*;
-type Reply = Result<Value, String>;
-pub(crate) struct Request { name: String, args: Value, reply: oneshot::Sender<Reply> }
-pub async fn dispatch(app: &Arc<AppState>, name: &str, args: Value) -> Reply {
-    let (reply, rx) = oneshot::channel();
-    app.requests.try_send(Request {name:name.into(),args,reply}).map_err(|_|"应用忙，请稍后重试")?;
-    tokio::time::timeout(Duration::from_secs(35),rx).await.map_err(|_|"应用响应超时，操作可能已提交，请查询记录")?.map_err(|_|"应用已退出")?
-}
-
 mod events;
 pub(crate) use events::Events;
 use events::Mail;
-fn operation(polish:bool)->&'static str {if polish {"polish"}else{"transcription"}}
-struct Job { id:String, resume:bool, prompt:Option<String> }
-struct Queue {
-    files:Vec<Value>, pending:VecDeque<Job>, running:Vec<String>, limit:usize,
+pub use records::{AdmissionReceipt, FlashChunk, FlashParameters, FlashSentence, FlashSnapshot, FlashUsage, FlashWord, PolishStage, QueueSnapshot, SpeakerRef, TaskDetail, TaskOperation, TaskRecord, TaskSource, TaskStage, TaskStatus, TaskSummary};
+use records::PromptAction;
+#[cfg(test)]
+use records::{active, finish, record, recover};
+
+#[cfg(test)]
+use serde_json::Value;
+
+type Reply = Result<Receipt, String>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportItem { pub path: String, pub size: u64, pub duration: f64 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmitItem { pub id: String, pub path: String, pub output_dir: String }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Queue,
+    Records(Option<String>),
+    PromptsList,
+    PromptSelect(String),
+    PromptCreate { title: String, content: String },
+    PromptUpdate { id: String, title: Option<String>, content: String },
+    PromptSort(Vec<String>),
+    SettingsReload,
+    Import(Vec<ImportItem>),
+    Submit(Vec<SubmitItem>),
+    TaskPause { id: String },
+    TaskResume { id: String },
+    TaskRetry { id: String },
+    TaskCancel { id: String },
+    Remove { id: String },
+    Polish { id: String, prompt_id: Option<String> },
+    CancelPolish { id: String },
 }
+
+#[derive(Debug)]
+pub enum Receipt {
+    Queue(QueueSnapshot),
+    Records(Vec<TaskSummary>),
+    Record(TaskDetail),
+    Admissions(Vec<AdmissionReceipt>),
+    Task(TaskSummary),
+    Prompts(commands::prompts::PromptDocument),
+    SettingsReloaded,
+    Removed,
+}
+
+pub(crate) struct Request { command: Command, reply: oneshot::Sender<Reply> }
+pub async fn dispatch(app: &Arc<AppState>, command: Command) -> Result<Receipt, String> {
+    let (reply, rx) = oneshot::channel();
+    app.requests.try_send(Request { command, reply }).map_err(|_| "应用忙，请稍后重试")?;
+    tokio::time::timeout(Duration::from_secs(35), rx).await.map_err(|_| "应用响应超时，操作可能已提交，请查询记录")?.map_err(|_| "应用已退出")?
+}
+
+fn operation(polish: bool) -> TaskOperation { if polish { TaskOperation::Polish } else { TaskOperation::Transcription } }
+fn event_operation(polish: bool) -> crate::state::TaskOperation {
+    if polish { crate::state::TaskOperation::Polish } else { crate::state::TaskOperation::Transcription }
+}
+struct AdmissionItem { id: Option<String>, path: String, output_dir: Option<String>, size: u64, duration: f64 }
+struct Job { id: String, resume: bool, prompt: Option<String> }
+struct Queue { files: Vec<TaskRecord>, pending: VecDeque<Job>, running: Vec<String>, limit: usize }
 impl Queue {
-    fn find(&self,id:&str)->Result<usize,String>{self.files.iter().position(|f|f["id"]==id).ok_or_else(||"任务不存在".into())}
-    fn enqueue(&mut self,index:usize,resume:bool,prompt:Option<String>)->Result<(),String>{
-        let f=&mut self.files[index];
-        if active(f) && !(resume && f["status"]=="paused") || resume!=(f["status"]=="paused") {return Err("当前任务状态不支持此操作".into());}
-        f["status"]=json!("queued");f["error"]=Value::Null;
-        f["queuedOperation"]=json!(operation(prompt.is_some()));
-        self.pending.push_back(Job{id:string(f,"id").into(),resume,prompt});Ok(())
-    }
-    fn admit(&mut self,items:&Value,manual:bool)->Reply {
-        let inputs=items.as_array().filter(|a|!a.is_empty() && a.len()<=crate::constants::MAX_IMPORT_BATCH).ok_or("请检查导入数量")?;
-        let mut new=Vec::new();let mut rows=Vec::new();
-        for input in inputs {
-            let path=required(&input["path"])?;
-            let id=if manual {format!("ui-{}",business::next_id())}else{required(&input["id"])?.to_owned()};
-            if !manual {required(&input["outputDir"])?;}
-            let key=path_key(path);
-            if let Some(f)=self.files.iter().chain(&new).find(|f|f["id"]==id || path_key(string(f,"path"))==key) {
-                let mut r=summary(f);r["duplicate"]=json!(true);rows.push(r);continue;
-            }
-            let name=path.rsplit(['/', '\\']).next().unwrap_or_default();
-            if manual && !crate::constants::IMPORT_EXTENSIONS.iter().any(|ext|name.rsplit_once('.').is_some_and(|(_,e)|e.eq_ignore_ascii_case(ext))) {return Err("不支持的文件格式".into());}
-            let f=json!({"id":id,"name":name,"path":path,"source":if manual{"manual"}else{"mcp"},"size":input["size"].as_u64().unwrap_or(0),"duration":input["duration"].as_f64().unwrap_or(0.),"outputDir":input["outputDir"],"status":"waiting","progress":0,"language":"auto","transcription":"","polished":"","transcriptionWordCount":0,"polishedWordCount":0,"polishStage":"idle"});
-            rows.push(summary(&f));new.push(f);
+    fn find(&self, id: &str) -> Result<usize, String> { self.files.iter().position(|f| f.id == id).ok_or_else(|| "任务不存在".into()) }
+    fn enqueue(&mut self, index: usize, resume: bool, prompt: Option<String>) -> Result<(), String> {
+        #[cfg(test)]
+        self.files[index].absorb_test_compat();
+        let file = &mut self.files[index];
+        let status = file.current_status();
+        if status.is_active() && !(resume && status == TaskStatus::Paused) || resume != (status == TaskStatus::Paused) {
+            return Err("当前任务状态不支持此操作".into());
         }
-        if self.files.len()+new.len()>crate::constants::MAX_FILE_LIST_ITEMS{return Err("文件列表已达上限".into());}
-        for f in new {self.files.push(f);if !manual {self.enqueue(self.files.len()-1,false,None)?;}}
-        Ok(Value::Array(rows))
+        file.status = Some(TaskStatus::Queued);
+        file.error = None;
+        file.queued_operation = Some(operation(prompt.is_some()));
+        self.pending.push_back(Job { id: file.id.clone(), resume, prompt });
+        Ok(())
     }
-    async fn pump(&mut self,app:&Arc<AppState>){
-        while self.running.len()<self.limit {
-            let Some(job)=self.pending.pop_front() else{break};
-            let idx=self.find(&job.id).unwrap();let f=&mut self.files[idx];
-            let polish=job.prompt.is_some();let run=business::next_id();
-            let params=match parameters(app,polish,job.resume.then_some(string(f,"model"))).await {
-                Ok(p)=>p,Err(msg)=>{failed(f,polish);f["error"]=json!(msg);if job.resume {f["status"]=json!("paused");}continue;}
-            };
-            if polish {f["polished"]=json!("");f["polishedWordCount"]=json!(0);f["polishStage"]=json!("sending");}
-            else if !job.resume {
-                for k in ["transcription","polished"] {f[k]=json!("");}
-                for k in ["transcriptionWordCount","polishedWordCount","progress"] {f[k]=json!(0);}
-                for k in ["flash","paths","tokens"] {f[k]=Value::Null;}
-                f["polishStage"]=json!("idle");f["model"]=json!(params.model);
+    fn admit_items(&mut self, items: &[AdmissionItem], source: TaskSource) -> Result<Vec<AdmissionReceipt>, String> {
+        if items.is_empty() || items.len() > crate::constants::MAX_IMPORT_BATCH { return Err("请检查导入数量".into()); }
+        let manual = source == TaskSource::Manual;
+        let mut new = Vec::new();
+        let mut rows = Vec::new();
+        for input in items {
+            let path = required_text(Some(&input.path))?.to_owned();
+            let id = if manual { format!("ui-{}", business::next_id()) }
+                else { required_text(input.id.as_deref())?.to_owned() };
+            if !manual { required_text(input.output_dir.as_deref())?; }
+            let key = path_key(&path);
+            if let Some(file) = self.files.iter().chain(&new).find(|f| f.id == id || path_key(&f.path) == key) {
+                rows.push(AdmissionReceipt { summary: file.summary(), duplicate: Some(true) });
+                continue;
             }
-            f["stage"]=Value::Null;f["queuedOperation"]=Value::Null;
-            f["status"]=json!(if polish{"polishing"}else{"processing"});
-            f["runId"]=json!(run);f["generation"]=json!(0);
+            let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            if manual && !crate::constants::IMPORT_EXTENSIONS.iter().any(|ext| name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext))) {
+                return Err("不支持的文件格式".into());
+            }
+            let file = TaskRecord::admitted(id, source, name.to_owned(), path, input.size, input.duration, input.output_dir.clone());
+            rows.push(AdmissionReceipt { summary: file.summary(), duplicate: None });
+            new.push(file);
+        }
+        if self.files.len() + new.len() > crate::constants::MAX_FILE_LIST_ITEMS { return Err("文件列表已达上限".into()); }
+        for file in new {
+            self.files.push(file);
+            if !manual { self.enqueue(self.files.len() - 1, false, None)?; }
+        }
+        Ok(rows)
+    }
+    #[cfg(test)]
+    fn admit(&mut self, items: &Value, manual: bool) -> Result<Value, String> {
+        let inputs = items.as_array().filter(|a| !a.is_empty() && a.len() <= crate::constants::MAX_IMPORT_BATCH).ok_or("请检查导入数量")?;
+        let parsed = inputs.iter().map(|input| Ok(AdmissionItem {
+            id: input["id"].as_str().map(str::to_owned),
+            path: input["path"].as_str().filter(|s| !s.trim().is_empty()).ok_or("参数无效")?.to_owned(),
+            output_dir: input["outputDir"].as_str().map(str::to_owned),
+            size: input["size"].as_u64().unwrap_or(0),
+            duration: input["duration"].as_f64().unwrap_or(0.0),
+        })).collect::<Result<Vec<_>, String>>()?;
+        let rows = self.admit_items(&parsed, if manual { TaskSource::Manual } else { TaskSource::Mcp })?;
+        serde_json::to_value(rows).map_err(|_| "无法编码队列回执".into())
+    }
+    async fn pump(&mut self, app: &Arc<AppState>) {
+        while self.running.len() < self.limit {
+            let Some(job) = self.pending.pop_front() else { break };
+            let index = self.find(&job.id).unwrap();
+            let file = &mut self.files[index];
+            let polish = job.prompt.is_some();
+            let run = business::next_id();
+            let params = match parameters(app, polish, job.resume.then_some(file.model.as_deref().unwrap_or_default())).await {
+                Ok(params) => params,
+                Err(msg) => {
+                    file.fail(polish); file.error = Some(msg);
+                    if job.resume { file.status = Some(TaskStatus::Paused); }
+                    continue;
+                }
+            };
+            if polish {
+                file.polished = Some(String::new()); file.polished_word_count = Some(0);
+                file.polish_stage = Some(PolishStage::Sending);
+            } else if !job.resume {
+                file.transcription = Some(String::new()); file.polished = Some(String::new());
+                file.transcription_word_count = Some(0); file.polished_word_count = Some(0); file.progress = Some(0);
+                file.flash = None; file.paths = None; file.polish_stage = Some(PolishStage::Idle);
+                file.model = Some(params.model.clone());
+            }
+            file.stage = None; file.queued_operation = None;
+            file.status = Some(if polish { TaskStatus::Polishing } else { TaskStatus::Processing });
+            file.run_id = run.clone(); file.generation = 0;
             self.running.push(job.id.clone());
-            app.events.slots.lock().unwrap().insert(job.id.clone(),Mail{run:run.clone(),polish,..Default::default()});
-            let name=string(f,"name").to_owned();let path=string(f,"path").to_owned();
-            let text=string(f,"transcription").to_owned();let app=app.clone();
+            app.events.slots.lock().unwrap().insert(job.id.clone(), Mail { run: run.clone(), polish, ..Default::default() });
+            let name = file.name.clone().unwrap_or_default();
+            let path = file.path.clone();
+            let text = file.transcription.clone().unwrap_or_default();
+            let app = app.clone();
             tokio::spawn(async move {
-                let id=job.id;
-                let work=async {
-                    if let Some(system_prompt)=job.prompt {
-                        commands::chat::start_chat(app.clone(),commands::StartChatRequest {file_id:id.clone(),file_name:name,system_prompt,user_text:text,audio_data_url:None,response_format:None,api_params:params},run.clone()).await
-                    }else if job.resume {
-                        transcribe::resume_transcription(app.clone(),id.clone(),name,"transcription".into(),run.clone(),params).await
-                    }else{
-                        transcribe::process_and_transcribe(app.clone(),id.clone(),path,"transcription".into(),run.clone(),params).await
+                let id = job.id;
+                let work = async {
+                    if let Some(system_prompt) = job.prompt {
+                        commands::chat::start_chat(app.clone(), commands::StartChatRequest { file_id: id.clone(), file_name: name, system_prompt, user_text: text, audio_data_url: None, response_format: None, api_params: params }, run.clone()).await
+                    } else if job.resume {
+                        transcribe::resume_transcription(app.clone(), id.clone(), name, crate::state::TaskOperation::Transcription, run.clone(), params).await
+                    } else {
+                        transcribe::process_and_transcribe(app.clone(), id.clone(), path, crate::state::TaskOperation::Transcription, run.clone(), params).await
                     }
                 };
                 use futures::FutureExt;
-                let ok=std::panic::AssertUnwindSafe(work).catch_unwind().await.is_ok_and(|r|r.is_ok());
-                let _=app.mail(&id,|m|{if m.run!=run{return false;}m.done=true;
-                    if m.terminal.is_none(){m.terminal=Some(if ok{"cancelled"}else{"failed"}.into());}true});
+                let ok = std::panic::AssertUnwindSafe(work).catch_unwind().await.is_ok_and(|result| result.is_ok());
+                let _ = app.mail(&id, |mail| {
+                    if mail.run != run { return false; }
+                    mail.done = true;
+                    if mail.terminal.is_none() { mail.terminal = Some(if ok { events::TerminalEvent::Cancelled } else { events::TerminalEvent::Failed }); }
+                    true
+                });
             });
         }
     }
-    async fn drain(&mut self,app:&Arc<AppState>)->bool {
-        let mut dirty=false;
-        for id in self.running.clone(){
-            let idx=self.find(&id).unwrap();let f=&mut self.files[idx];
-            let terminal={
-                let mut slots=app.events.slots.lock().unwrap();
-                let Some(m)=slots.get_mut(&id) else{continue};
-                f["generation"]=json!(m.generation);
-                if let Some(t)=m.tokens.take(){f["tokens"]=json!(t);}
-                if let Some(s)=m.stage.take(){f["stage"]=json!(s);}
-                if let Some(n)=m.progress.take(){f["progress"]=json!(n);if f["status"]=="processing"{f["status"]=json!("transcribing");dirty=true;}}
-                if !m.delta.is_empty(){
-                    let k=if m.polish{"polished"}else{"transcription"};
-                    if m.polish {f["polishStage"]=json!("streaming");}
-                    if let Value::String(s)=&mut f[k]{s.push_str(&m.delta);}
-                    m.delta.clear();
+    async fn drain(&mut self, app: &Arc<AppState>) -> bool {
+        let mut dirty = false;
+        for id in self.running.clone() {
+            let index = self.find(&id).unwrap();
+            let file = &mut self.files[index];
+            let terminal = {
+                let mut slots = app.events.slots.lock().unwrap();
+                let Some(mail) = slots.get_mut(&id) else { continue };
+                file.generation = mail.generation;
+                if let Some(tokens) = mail.tokens.take() { file.tokens = Some(tokens); }
+                if let Some(stage) = mail.stage.take() { file.stage = Some(stage); }
+                if let Some(progress) = mail.progress.take() {
+                    file.progress = Some(progress);
+                    if file.current_status() == TaskStatus::Processing { file.status = Some(TaskStatus::Transcribing); dirty = true; }
                 }
-                if !m.done {continue;}
+                if !mail.delta.is_empty() {
+                    if mail.polish { file.polish_stage = Some(PolishStage::Streaming); }
+                    let target = if mail.polish { &mut file.polished } else { &mut file.transcription };
+                    if let Some(text) = target { text.push_str(&mail.delta); }
+                    mail.delta.clear();
+                }
+                if !mail.done { continue; }
                 slots.remove(&id).unwrap()
             };
-            dirty=true;
-            let export=!terminal.polish && terminal.terminal.as_deref()==Some("completed");
-            finish(f,terminal);
-            if export && f["source"]=="mcp" {
-                let row=record(f);let speakers=row["speakers"].as_array().is_some_and(|a|!a.is_empty());
-                match business::job_export(app.clone(),id.clone(),row,vec!["txt".into(),"json".into(),"meta".into()],speakers).await {
-                    Ok(paths)=>f["paths"]=json!(paths),Err(_)=>f["error"]=json!("自动导出失败，转写结果已保留"),
+            dirty = true;
+            let export = !terminal.polish && terminal.terminal == Some(events::TerminalEvent::Completed);
+            file.finish(terminal);
+            if export && file.source == TaskSource::Mcp {
+                let detail = file.detail();
+                let speakers = !detail.speakers.is_empty();
+                match business::job_export(app.clone(), id.clone(), detail, vec!["txt".into(), "json".into(), "meta".into()], speakers).await {
+                    Ok(paths) => file.paths = Some(paths),
+                    Err(_) => file.error = Some("自动导出失败，转写结果已保留".into()),
                 }
             }
-            self.running.retain(|key|key!=&id);
+            self.running.retain(|key| key != &id);
         }
         dirty
     }
-    async fn cancel(&mut self,app:&Arc<AppState>,i:usize,polish:bool)->Result<(),String>{
-        let f=&mut self.files[i];let id=string(f,"id").to_owned();
-        let queued=self.pending.iter().position(|j|j.id==id);
-        if !active(f) || queued.map(|n|self.pending[n].prompt.is_some()).unwrap_or(f["status"]=="polishing")!=polish {return Err("当前任务无法取消".into());}
-        if queued.is_none_or(|n|self.pending[n].resume) {
-            let run=string(f,"runId").to_owned();
-            // The worker can be scheduled after its first cancellation request.
-            while self.running.contains(&id) && !app.registry.tasks.lock().await.get(&id).is_some_and(|e|e.run_id==run) {
-                if app.events.slots.lock().unwrap().get(&id).is_none_or(|m|m.done){return Err("任务已经结束".into());}
+    async fn cancel(&mut self, app: &Arc<AppState>, index: usize, polish: bool) -> Result<(), String> {
+        let file = &mut self.files[index];
+        let id = file.id.clone();
+        let queued = self.pending.iter().position(|job| job.id == id);
+        let queued_polish = queued.map(|position| self.pending[position].prompt.is_some()).unwrap_or(file.current_status() == TaskStatus::Polishing);
+        if !file.is_active() || queued_polish != polish { return Err("当前任务无法取消".into()); }
+        if queued.is_none_or(|position| self.pending[position].resume) {
+            let run = file.run_id.clone();
+            while self.running.contains(&id) && !app.registry.tasks.lock().await.get(&id).is_some_and(|entry| entry.run_id == run) {
+                if app.events.slots.lock().unwrap().get(&id).is_none_or(|mail| mail.done) { return Err("任务已经结束".into()); }
                 tokio::task::yield_now().await;
             }
-            transcribe::cancel_task(app.clone(),id.clone(),string(f,"name").into(),operation(polish).into(),run,f["generation"].as_u64().unwrap_or(0)).await.map_err(|_|"取消失败，记录已保留")?;
+            transcribe::cancel_task(app.clone(), id.clone(), file.name.clone().unwrap_or_default(), event_operation(polish), run, file.generation).await.map_err(|_| "取消失败，记录已保留")?;
         }
-        if let Some(n)=queued {self.pending.remove(n);}
-        self.running.retain(|k|k!=&id);app.events.slots.lock().unwrap().remove(&id);
-        f["queuedOperation"]=Value::Null;f["status"]=json!(if polish{"completed"}else{"cancelled"});
-        if polish {f["polishStage"]=json!("idle");}Ok(())
+        if let Some(position) = queued { self.pending.remove(position); }
+        self.running.retain(|key| key != &id);
+        app.events.slots.lock().unwrap().remove(&id);
+        file.queued_operation = None;
+        file.status = Some(if polish { TaskStatus::Completed } else { TaskStatus::Cancelled });
+        if polish { file.polish_stage = Some(PolishStage::Idle); }
+        Ok(())
     }
-    async fn command(&mut self,app:&Arc<AppState>,name:&str,a:&Value)->Reply {
-        match name {
-            "queue"=>return Ok(json!({"concurrency":self.limit,"running":self.running.iter().map(|id|summary(&self.files[self.find(id).unwrap()])).collect::<Vec<_>>(),"queued":self.pending.iter().map(|j|summary(&self.files[self.find(&j.id).unwrap()])).collect::<Vec<_>>()})),
-            "records" if a["id"].is_null()=>return Ok(Value::Array(self.files.iter().map(summary).collect())),
-            "prompts"=>return prompts(app,a).await,
-            "settings_reload"=>return Ok(json!({"ok":true})),
-            "import"|"submit"=>{
-                if name=="submit" {parameters(app,false,None).await?;}
-                let mut rows=self.admit(&a["items"],name=="import")?;
+    async fn schedule(&mut self, app: &Arc<AppState>, id: &str, resume: bool) -> Reply {
+        let index = self.find(id)?;
+        parameters(app, false, resume.then_some(self.files[index].model.as_deref().unwrap_or_default())).await?;
+        self.enqueue(index, resume, None)?;
+        self.pump(app).await;
+        Ok(Receipt::Task(self.files[index].summary()))
+    }
+    async fn command(&mut self, app: &Arc<AppState>, command: Command) -> Reply {
+        match command {
+            Command::Queue => Ok(Receipt::Queue(QueueSnapshot {
+                concurrency: self.limit,
+                running: self.running.iter().map(|id| self.files[self.find(id).unwrap()].summary()).collect(),
+                queued: self.pending.iter().map(|job| self.files[self.find(&job.id).unwrap()].summary()).collect(),
+            })),
+            Command::Records(None) => Ok(Receipt::Records(self.files.iter().map(TaskRecord::summary).collect())),
+            Command::Records(Some(id)) => { let index = self.find(&id)?; Ok(Receipt::Record(self.files[index].detail())) }
+            Command::PromptsList => Ok(Receipt::Prompts(records::prompts(app, PromptAction::List).await?)),
+            Command::PromptSelect(id) => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Select(id)).await?)),
+            Command::PromptCreate { title, content } => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Create { title, content }).await?)),
+            Command::PromptUpdate { id, title, content } => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Update { id, title, content }).await?)),
+            Command::PromptSort(ids) => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Sort(ids)).await?)),
+            Command::SettingsReload => Ok(Receipt::SettingsReloaded),
+            Command::Import(files) => {
+                let items = files.into_iter().map(|item| AdmissionItem { id: None, path: item.path, output_dir: None, size: item.size, duration: item.duration }).collect::<Vec<_>>();
+                let mut rows = self.admit_items(&items, TaskSource::Manual)?;
                 self.pump(app).await;
-                for row in rows.as_array_mut().unwrap(){if row["duplicate"]!=true {*row=summary(&self.files[self.find(string(row,"id"))?]);}}
-                return Ok(rows);
+                for row in &mut rows { if row.duplicate != Some(true) { row.summary = self.files[self.find(&row.summary.id)?].summary(); } }
+                Ok(Receipt::Admissions(rows))
             }
-            _=>(),
-        }
-        let id=required(&a["id"])?;let i=self.find(id)?;let f=&self.files[i];
-        match name {
-            "records"=>return Ok(record(f)),
-            "remove"=>{if active(f){self.cancel(app,i,f["status"]=="polishing" || f["queuedOperation"]=="polish").await?;}self.files.remove(i);return Ok(Value::Null);}
-            "task"=>match string(a,"action") {
-                "retry"|"resume"=>{let resume=a["action"]=="resume";parameters(app,false,resume.then_some(string(f,"model"))).await?;self.enqueue(i,resume,None)?;}
-                "pause" if f["status"]=="transcribing"=>{
-                    transcribe::pause_task(app.clone(),id.into(),string(f,"name").into(),string(f,"runId").into(),f["generation"].as_u64().unwrap_or(0)).await.map_err(|_|"暂停失败")?;
-                    self.files[i]["status"]=json!("pausing");
+            Command::Submit(files) => {
+                parameters(app, false, None).await?;
+                let items = files.into_iter().map(|item| AdmissionItem { id: Some(item.id), path: item.path, output_dir: Some(item.output_dir), size: 0, duration: 0.0 }).collect::<Vec<_>>();
+                let mut rows = self.admit_items(&items, TaskSource::Mcp)?;
+                self.pump(app).await;
+                for row in &mut rows { if row.duplicate != Some(true) { row.summary = self.files[self.find(&row.summary.id)?].summary(); } }
+                Ok(Receipt::Admissions(rows))
+            }
+            Command::TaskRetry { id } => self.schedule(app, &id, false).await,
+            Command::TaskResume { id } => self.schedule(app, &id, true).await,
+            Command::TaskPause { id } => {
+                let index = self.find(&id)?;
+                let file = &self.files[index];
+                if file.current_status() != TaskStatus::Transcribing { return Err("当前任务状态不支持此操作".into()); }
+                transcribe::pause_task(app.clone(), id, file.name.clone().unwrap_or_default(), file.run_id.clone(), file.generation).await.map_err(|_| "暂停失败")?;
+                self.files[index].status = Some(TaskStatus::Pausing);
+                self.pump(app).await;
+                Ok(Receipt::Task(self.files[index].summary()))
+            }
+            Command::TaskCancel { id } => {
+                let index = self.find(&id)?; self.cancel(app, index, false).await?; self.pump(app).await;
+                Ok(Receipt::Task(self.files[index].summary()))
+            }
+            Command::CancelPolish { id } => {
+                let index = self.find(&id)?; self.cancel(app, index, true).await?; self.pump(app).await;
+                Ok(Receipt::Task(self.files[index].summary()))
+            }
+            Command::Remove { id } => {
+                let index = self.find(&id)?;
+                if self.files[index].is_active() {
+                    let polish = self.files[index].current_status() == TaskStatus::Polishing || self.files[index].queued_operation == Some(TaskOperation::Polish);
+                    self.cancel(app, index, polish).await?;
                 }
-                "cancel"=>self.cancel(app,i,false).await?,_=>return Err("当前任务状态不支持此操作".into()),
-            },
-            "cancel_polish"=>self.cancel(app,i,true).await?,
-            "polish"=>{
-                if active(f)||string(f,"transcription").is_empty(){return Err("暂无可规整的转写结果".into());}
-                parameters(app,true,None).await?;
-                let doc=app.prompts.load().await?;
-                let pid=a["prompt_id"].as_str().unwrap_or(&doc.selected_prompt_id);
-                let doc=app.prompts.select(pid).await?;
-                let prompt=doc.prompts.into_iter().find(|p|p.id==pid).ok_or("提示词不存在")?;
-                self.enqueue(i,false,Some(prompt.content))?;
+                self.files.remove(index);
+                Ok(Receipt::Removed)
             }
-            _=>return Err("未知业务操作".into()),
+            Command::Polish { id, prompt_id } => {
+                let index = self.find(&id)?;
+                if self.files[index].is_active() || self.files[index].transcription.as_deref().unwrap_or_default().is_empty() {
+                    return Err("暂无可规整的转写结果".into());
+                }
+                parameters(app, true, None).await?;
+                let document = app.prompts.load().await?;
+                let prompt_id = prompt_id.unwrap_or(document.selected_prompt_id);
+                let document = app.prompts.select(&prompt_id).await?;
+                let prompt = document.prompts.into_iter().find(|prompt| prompt.id == prompt_id).ok_or("提示词不存在")?;
+                self.enqueue(index, false, Some(prompt.content))?;
+                self.pump(app).await;
+                Ok(Receipt::Task(self.files[index].summary()))
+            }
         }
-        self.pump(app).await;Ok(summary(&self.files[i]))
     }
 }
 
-async fn parameters(app:&Arc<AppState>,polish:bool,resume:Option<&str>)->Result<ApiParams,String>{
-    let cfg=app.config.snapshot().await.config;let b=business::load(app)?;
-    let pid=if polish {&cfg.polish_provider}else{&cfg.asr_provider};
-    if if polish {pid==provider::BAILIAN}else{resume.map_or(b.provider=="qwen",|s|s==FLASH)} {
-        if b.qwen_key.is_empty(){return Err("请先配置百炼 API Key".into());}
-        return Ok(ApiParams{base_url:String::new(),api_key:String::new(),model:if polish{provider::BAILIAN_QWEN}else{FLASH}.into(),language:Some("auto".into())});
-    }
-    let (base_url,api_key)=if let Some(p)=cfg.custom_providers.iter().find(|p|polish && &p.id==pid){(p.base_url.clone(),p.api_key.clone())}else{
-        let p=provider::get_providers().into_iter().find(|p|&p.id==pid).ok_or("请选择服务商")?;
-        (p.base_url,cfg.provider_keys.get(pid).cloned().unwrap_or_default())
-    };
-    if api_key.trim().is_empty(){return Err("请先配置服务商 API Key".into());}
-    Ok(ApiParams{base_url,api_key,model:if polish{cfg.polish_model}else{cfg.transcription_model},language:Some("auto".into())})
+fn required_text(value: Option<&str>) -> Result<&str, String> {
+    value.filter(|text| !text.trim().is_empty()).ok_or_else(|| "参数无效".into())
 }
-const FLASH:&str="qwen-audio-3.1-asr-flash";
-pub(crate) fn start(app:Arc<AppState>,mut rx:mpsc::Receiver<Request>,limit:usize)->Result<(),String>{
-    let mut files=business::history_get(app.clone())?;
-    let mut changed=false;
-    for f in &mut files {changed|=recover(f)?;}
-    let mut q=Queue{files,pending:Default::default(),running:vec![],limit};
-    if changed {persist(&app,&q)?;}
+fn path_key(path: &str) -> String { path.replace('\\', "/").to_lowercase() }
+
+async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>) -> Result<ApiParams, String> {
+    let runtime = app.config.runtime_settings();
+    let cfg = runtime.config;
+    let business = runtime.business;
+    let credentials = runtime.credentials;
+    let provider_id = if polish { &cfg.polish_provider } else { &cfg.asr_provider };
+    if if polish { provider_id == provider::BAILIAN } else { resume.map_or(business.provider == "qwen", |model| model == FLASH) } {
+        let api_key = credentials.qwen_key().cloned().unwrap_or_default();
+        if api_key.is_empty() { return Err("请先配置百炼 API Key".into()); }
+        return Ok(ApiParams {
+            base_url: String::new(), api_key,
+            model: if polish { provider::BAILIAN_QWEN } else { FLASH }.into(), language: Some("auto".into()),
+        });
+    }
+    let (base_url, api_key) = if let Some(provider) = cfg.custom_providers.iter().find(|provider| polish && provider_id.strip_prefix("custom_") == Some(provider.id.as_str())) {
+        (provider.base_url.clone(), credentials.custom_provider_key(&provider.id).cloned().unwrap_or_default())
+    } else {
+        let provider = provider::get_providers().into_iter().find(|provider| &provider.id == provider_id).ok_or("请选择服务商")?;
+        (provider.base_url, credentials.provider_key(provider_id).cloned().unwrap_or_default())
+    };
+    if api_key.expose().trim().is_empty() { return Err("请先配置服务商 API Key".into()); }
+    Ok(ApiParams {
+        base_url, api_key,
+        model: if polish { cfg.polish_model } else { cfg.transcription_model }, language: Some("auto".into()),
+    })
+}
+const FLASH: &str = "qwen-audio-3.1-asr-flash";
+
+pub(crate) fn start(app: Arc<AppState>, mut rx: mpsc::Receiver<Request>, limit: usize) -> Result<(), String> {
+    let mut files = business::history_get(app.clone())?;
+    let mut changed = false;
+    for file in &mut files { changed |= file.recover()?; }
+    let mut queue = Queue { files, pending: Default::default(), running: vec![], limit };
+    if changed { persist(&app, &queue)?; }
     tokio::spawn(async move {
         loop {
-            let mut response=None;
-            let dirty=tokio::select! {
-                _=app.events.wake.notified()=>q.drain(&app).await,
-                _=app.changed.notified()=>{if let Ok(b)=business::load(&app){q.limit=b.concurrency;}true},
-                req=rx.recv()=>{
-                    let Some(req)=req else{break};
-                    let result=q.command(&app,&req.name,&req.args).await;
-                    let dirty=result.is_ok() && !matches!(req.name.as_str(),"queue"|"records"|"prompts");
-                    response=Some((req.reply,result));dirty
+            let mut response = None;
+            let dirty = tokio::select! {
+                _ = app.events.wake.notified() => queue.drain(&app).await,
+                _ = app.changed.notified() => { if let Ok(settings) = business::load(&app) { queue.limit = settings.concurrency; } true },
+                request = rx.recv() => {
+                    let Some(request) = request else { break };
+                    let Request { command, reply } = request;
+                    let dirty_after = !matches!(&command, Command::Queue | Command::Records(_) | Command::PromptsList | Command::PromptSelect(_) | Command::PromptCreate { .. } | Command::PromptUpdate { .. } | Command::PromptSort(_));
+                    let result = queue.command(&app, command).await;
+                    let dirty = result.is_ok() && dirty_after;
+                    response = Some((reply, result));
+                    dirty
                 }
             };
             if dirty {
-                q.pump(&app).await;
-                if let Err(e)=persist(&app,&q){(app.desktop.notice)(e);}
+                queue.pump(&app).await;
+                if let Err(error) = persist(&app, &queue) { (app.desktop.notice)(error); }
             }
-            // 读快照不能触发下一次刷新；流式事件即使无需落盘也要通知界面。
+            // Read snapshots do not advance persistence; stream events still repaint the UI.
             if dirty || response.is_none() { (app.desktop.repaint)(); }
-            if let Some((tx,result))=response{let _=tx.send(result);}
+            if let Some((reply, result)) = response { let _ = reply.send(result); }
         }
-    });Ok(())
+    });
+    Ok(())
 }
-fn persist(app:&Arc<AppState>,q:&Queue)->Result<(),String>{business::history_save(app.clone(),q.files.iter().map(history).collect())}
+fn persist(app: &Arc<AppState>, queue: &Queue) -> Result<(), String> { business::history_save(app.clone(), queue.files.clone()) }

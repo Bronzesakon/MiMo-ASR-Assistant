@@ -22,7 +22,7 @@ use windows_sys::{
     core::w,
 };
 
-pub const TITLE: &str = "MiMo ASR Assistant";
+pub const TITLE: &str = "听稿";
 
 pub struct Instance(HANDLE);
 impl Drop for Instance {
@@ -37,7 +37,7 @@ impl Drop for Instance {
 pub fn claim_instance() -> io::Result<Option<Instance>> {
     // The object lives as long as the first process keeps its handle open.
     let (handle, error) = unsafe {
-        let handle = CreateMutexW(null(), 0, w!("Local\\MiMo.ASR.Assistant"));
+        let handle = CreateMutexW(null(), 0, w!("Local\\TingGao.Assistant"));
         (handle, GetLastError())
     };
     if handle.is_null() {
@@ -60,9 +60,9 @@ pub fn claim_instance() -> io::Result<Option<Instance>> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(io::Error::new(
+        Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "MiMo window not ready",
+        "听稿窗口未就绪",
     ))
 }
 

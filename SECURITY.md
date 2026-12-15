@@ -28,39 +28,51 @@
 
 | 项 | 内容 |
 |----|------|
-| 文件 | `src-tauri/resources/ffmpeg.exe`（已入库，受版本控制） |
-| 版本 | FFmpeg 9.0 精简构建 |
-| 构建配置 | `--disable-everything` 基础上仅启用所需 demuxer/decoder（常见音频与视频容器音轨提取），encoder/muxer 仅 `pcm_s16le` + `wav` |
-| 能力裁剪 | 无网络协议（无 http/rtmp 等）、无 ffprobe、无滤镜链、无编码器生态；唯一用途：输入容器 → 提取首条音轨 → 16kHz / mono / 16bit WAV |
-| 完整性基准 | `src-tauri/resources/ffmpeg.exe.sha256`（SHA-256，已入库） |
+| 当前文件 | `resources/ffmpeg.exe`（受版本控制） |
+| 当前哈希 | `resources/ffmpeg.exe.sha256` |
+| 当前构建校验 | `crates/mimo-core/build.rs` |
+| 当前运行校验 | `crates/mimo-core/src/ffmpeg_exe.rs` |
+| 旧版文件 | `src-tauri/resources/ffmpeg.exe`，仅作为 1.1.4 历史记录，不是迁移分支输入 |
 
 **双重完整性门禁**：
 
-1. 构建期：`src-tauri/build.rs` 在每次编译时比对 exe 与 sha256 基准——exe 存在而基准缺失或哈希不匹配时**硬失败**（panic），干净 checkout 中 exe 与基准一并入库，正常构建必然通过。
-2. 运行期：`src-tauri/src/ffmpeg_exe.rs` 在定位 exe 后再次计算 SHA-256 比对（运行时防篡改/防损坏）。
+1. 构建期：`crates/mimo-core/build.rs` 校验 EXE 与 SHA-256 基准；缺失或不匹配时硬失败。
+2. 运行期：`crates/mimo-core/src/ffmpeg_exe.rs` 定位 EXE 后再次校验 SHA-256。
 
-**sha256 更新流程**（更换 ffmpeg.exe 版本时）：
+**SHA-256 更新流程**（更换 `resources/ffmpeg.exe` 时）：
 
 ```powershell
-# 1. 用新 exe 替换 src-tauri/resources/ffmpeg.exe
-# 2. 重算哈希并更新基准文件
-Get-FileHash src-tauri\resources\ffmpeg.exe -Algorithm SHA256
-#    将输出的 Hash（64 位十六进制）写入 src-tauri/resources/ffmpeg.exe.sha256
-# 3. build.rs 门禁会在下次构建强制校验；CI rust job 亦有显式哈希比对步骤
-# 4. 提交 exe 与 .sha256 两个文件，二者必须同一提交内成对变更
+Get-FileHash resources\\ffmpeg.exe -Algorithm SHA256
+# 将 64 位十六进制 Hash 写入 resources/ffmpeg.exe.sha256
+# EXE 与基准文件必须在同一提交内成对变更
 ```
 
 **攻击面说明**：ffmpeg.exe 仅处理用户主动导入的本地文件；以参数数组方式启动（无 shell 解释）、stderr 限长抽干、独立超时与取消（进程树终止）；不发起任何网络连接。残余风险主要来自恶意构造的媒体文件触发解码器漏洞，故构建保持精简配置并及时跟进 FFmpeg 上游安全公告。
 
-## 正式版 1.1.4 依赖审计记录（清单 I-02）
+## 原生工作区 RustSec 审计记录（2026-12-14；依赖调整前）
 
-以下为旧版历史结果。原生工作区尚未完成独立审计。
+本机使用 `cargo-audit 0.22.2` 对 `Cargo.lock` 的 468 个锁定依赖扫描，加载了 1,644 条 advisory。`cargo audit --deny warnings` 以退出码 1 结束，报告以下 4 条 `unmaintained` 公告；这不是通过结果：
+
+| Advisory | Crate / 版本 | 影响与现状 |
+|----------|--------------|------------|
+| RUSTSEC-2026-0543 | `chrono 0.4.46` | 当前 `mimo-core` 的直接依赖，用于本地日志时间、MCP 记录、临时文件名及提示词损坏证据时间戳；公告标记所有版本未维护，暂无修复版本。 |
+| RUSTSEC-2026-0371 | `zbus_names 4.3.5` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
+| RUSTSEC-2026-0370 | `zvariant 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
+| RUSTSEC-2026-0372 | `zvariant_derive 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
+
+扫描期间 Cargo 多次无法在时限内查询 crates.io 包的 yanked 状态，因此撤回状态检查不完整；此轮也未运行 GitHub Windows/MSVC CI。此记录反映 2026-12-14 的依赖树，不代表当前工作区审计结果；旧版 1.1.4 的豁免不适用于原生工作区。
+
+**当前审计状态（2026-12-15）**：源码、manifest 和锁文件已移除 `chrono` 及仅由其引入的时间依赖。CI 的 Windows x64 审计步骤使用 `cargo audit --target-arch x86_64 --target-os windows --deny warnings`，未添加 advisory ignore；该版本工具不能区分 GNU/MSVC ABI。当前改动尚未在 CI 上完成审计，最终 advisory 与撤回状态结果待 runner 实测。
+
+## 历史：正式版 1.1.4 依赖审计记录（不代表原生工作区）
+
+以下结果仅对应旧版 1.1.4，已撤销对 `rewrite/egui` 原生依赖树的适用性。原生工作区的 `cargo audit` 尚未执行，不可沿用旧版的“0 漏洞”结论或下列豁免。
 
 - `npm audit --omit=dev`：**0 漏洞**。历史修复均由锁文件升级传递依赖完成：PostCSS high 于 2026-08 升至 8.5.25（来自 vite / @vue/compiler-sfc）；nanoid high（GHSA-2v37-7h3g-55p8，size 为 0 时自定义生成器可能死循环）于 2026-09-10 升至 3.3.18（来自 vite → postcss）；2026-11-12 升至 `vue` / `@vue/*` 3.5.45（GHSA-g2v6-rqmx-r4w6 服务端渲染 XSS）、`dompurify` 3.4.17（5 项 DOM XSS 公告，含 critical GHSA-p98j-92pf-mc4p）、`source-map-js` 1.2.2（GHSA-68fv-2mgg-jv7q）。
 - `cargo audit --deny warnings`：已接入 CI security job，cargo-audit 固定为 **0.22.2**（原 0.21.2 已弃用：该版本无法解析 advisory-db 中新增的 CVSS 4.0 条目，`error loading advisory database: unsupported CVSS version: 4.0`，与漏洞无关却恒使 job 失败）。
 - 2026-09-10 锁文件升级已消除全部可修复项：`anyhow` 1.0.102 → 1.0.104、`event-listener` 5.4.1 → 5.4.2、`h2` 0.4.15 → 0.4.19、`plist` 1.9.0 → 1.10.1（带动 `quick-xml` 0.39.4 → 0.42.0）。
-- 2026-11-12 锁文件升级：`rustls` 0.23.40 → 0.23.46（RUSTSEC-2026-0285 / 0346 / 0348 / 0349）、`rustls-webpki` 0.103.13 → 0.103.16（RUSTSEC-2026-0382）、`tokio` 1.52.3 → 1.54.1（RUSTSEC-2026-0386）、`rustix` 1.1.4 → 1.1.6（RUSTSEC-2026-0486）、`async-executor` 1.14.0 → 1.14.1（yanked）、`zbus` 5.16.0 → 5.19.0（属性链同步）。**当前 0 漏洞。**
-- 其余 10 条 warning 均无可用修复，按 ID 精确豁免（清单见 `src-tauri/.cargo/audit.toml`），逐条登记如下。
+- 2026-11-12 锁文件升级：`rustls` 0.23.40 → 0.23.46（RUSTSEC-2026-0285 / 0346 / 0348 / 0349）、`rustls-webpki` 0.103.13 → 0.103.16（RUSTSEC-2026-0382）、`tokio` 1.52.3 → 1.54.1（RUSTSEC-2026-0386）、`rustix` 1.1.4 → 1.1.6（RUSTSEC-2026-0486）、`async-executor` 1.14.0 → 1.14.1（yanked）、`zbus` 5.16.0 → 5.19.0（属性链同步）。该次历史扫描报告 0 漏洞（非原生工作区结果）。
+- 其余 10 条 warning 均无可用修复，按旧版清单 ID 精确豁免（仅供 1.1.4 历史审计追溯；不应用于原生工作区）。
 
 ### 已登记例外（到期需复查）
 
@@ -81,8 +93,22 @@ Get-FileHash src-tauri\resources\ffmpeg.exe -Algorithm SHA256
 
 - moderate/low 级别暂缓项登记：（暂无）。
 
+## 持久化、密钥与数据边界（2026-12-15；代码状态，尚未构建或运行验证）
+
+新版保持用户数据根目录 `%APPDATA%\com.mimo.asr.assistant`，源码仅使用新格式，不读取、解密或迁移旧 `config.json`（含 `ENC:` 密钥字段）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`。旧文件留在原处，不自动删除。
+
+当前存储文件：
+
+- `settings.v2.dpapi`：整份设置文档由当前 Windows 用户的 DPAPI 加密；运行时设置从缓存读取。
+- `history.v2.dpapi`：schema 2 的类型化历史由 DPAPI 加密。损坏或不支持的版本拒绝覆盖；普通流式增量不触发全量写盘，终态与关键操作保存，不新增周期性 checkpoint。
+- `prompts.v2.json`：类型化提示词文档原子写入。
+
+API Key 通过 `SecretString`/`Zeroizing<String>` 持有，Debug 固定脱敏；设置快照只暴露配置状态。服务商凭据只在调用所选服务商 HTTPS API 时使用。旧密钥不兼容或迁移。
+
+源码已切换到上述文件和 Core/UI 类型化队列、历史、设置与任务事件；MCP JSON-RPC 与服务商 API 的 JSON 仍留在外部协议边界。本次代码变动尚未由 Cargo 构建、测试或 GitHub CI 验证，运行时行为以 Windows CI 结果为准。
+
 ## 数据与隐私
 
-详见 README「隐私与数据流」章节。转码在本机完成。转写会向所选 ASR 服务商发送音频和识别参数，启用百炼热词或上下文时会一并发送相关内容。规整会向所选服务商发送转写文本与提示词。API Key 用于 HTTPS 鉴权，本机通过 Windows DPAPI 加密保存。
+详见 README「隐私与数据流」。转码在本机完成；转写会向所选 ASR 服务商发送音频和识别参数，规整会向所选服务商发送转写文本与提示词。API Key 用于 HTTPS 鉴权。新版的本地密钥与历史保护目标见上节，当前实现状态也见上节。
 
-迁移分支的 MCP 默认关闭。启用后，受信任的本机客户端可以读取手工和 MCP 任务的记录及提示词，也可以触发计费请求。工作区限制适用于文件操作。历史记录在本机加密，导出文件为明文。详见 [MCP 使用说明](docs/mcp.md)。
+迁移分支的 MCP 默认关闭。启用后，受信任的本机客户端可以读取手工和 MCP 任务的记录及提示词，也可以触发计费请求。工作区限制适用于文件操作；导出文件为明文。详见 [MCP 使用说明](docs/mcp.md)。

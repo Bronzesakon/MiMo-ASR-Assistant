@@ -7,23 +7,23 @@
 //! revision 不匹配返回 REVISION_CONFLICT 与最新 revision。
 
 
-use crate::config_store::{
-    ConfigCommandError, ConfigRepository, ConfigSnapshot, CustomProviderInput,
-};
+pub use crate::config_store::{ConfigCommandError, ConfigSnapshot, CustomProviderInput};
+use crate::config_store::SettingsRepository;
+use crate::config_store::SecretString;
 use crate::{api, endpoint, prompt, provider};
 
 use super::ProviderInfo;
 
 /// 加载当前配置快照（含 revision、notice、解密问题列表）
 pub async fn load_config(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
     Ok(state.snapshot().await)
 }
 
 /// 设置主题（system/light/dark）
 pub async fn set_theme(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     theme: String,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -32,7 +32,7 @@ pub async fn set_theme(
 
 /// 设置切片时长（秒，须属于合法值集合）
 pub async fn set_slice_seconds(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     seconds: u32,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -41,7 +41,7 @@ pub async fn set_slice_seconds(
 
 /// 设置 ASR 服务商（须存在且拥有 ASR model）
 pub async fn set_asr_provider(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     provider_id: String,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -50,7 +50,7 @@ pub async fn set_asr_provider(
 
 /// 设置 polish 服务商与模型（模型须属于其 chat models）
 pub async fn set_polish_selection(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     provider_id: String,
     model_id: String,
@@ -62,19 +62,18 @@ pub async fn set_polish_selection(
 
 /// 设置某服务商的 API Key（替换解密失败密文并清除对应 issue）
 pub async fn set_provider_key(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     provider_id: String,
-    key: String,
+    mut key: zeroize::Zeroizing<String>,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
-    state
-        .set_provider_key(expected_revision, provider_id, key)
-        .await
+    let key = SecretString::new(std::mem::take(&mut *key));
+    state.set_provider_key(expected_revision, provider_id, key).await
 }
 
 /// 新增或更新自定义服务商（id/name/baseUrl/models 校验 + id 唯一）
 pub async fn upsert_custom_provider(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     provider: CustomProviderInput,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -85,7 +84,7 @@ pub async fn upsert_custom_provider(
 
 /// 删除自定义服务商（删除当前选中的 polish 服务商时回退内置默认）
 pub async fn delete_custom_provider(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     provider_id: String,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -96,7 +95,7 @@ pub async fn delete_custom_provider(
 
 /// 设置日志开关（运行时副作用仅在配置提交成功后执行）
 pub async fn set_logging_enabled(
-    state: &ConfigRepository,
+    state: &SettingsRepository,
     expected_revision: u64,
     enabled: bool,
 ) -> Result<ConfigSnapshot, ConfigCommandError> {
@@ -112,8 +111,9 @@ pub fn get_providers() -> Vec<ProviderInfo> {
 }
 
 /// 根据 API Key 前缀自动检测服务商并返回配置
-pub fn detect_provider(api_key: String) -> ProviderInfo {
-    let svc = provider::detect_provider(&api_key);
+pub fn detect_provider(mut api_key: zeroize::Zeroizing<String>) -> ProviderInfo {
+    let api_key = SecretString::new(std::mem::take(&mut *api_key));
+    let svc = provider::detect_provider(api_key.expose());
     let info = provider::get_providers()
         .into_iter()
         .find(|p| {
@@ -138,7 +138,11 @@ pub fn get_default_prompt(template_type: String) -> Result<String, String> {
 }
 
 /// 从自定义 OpenAI 兼容服务商获取可用模型列表（S-02：SSRF 防护 + 响应上限）
-pub async fn fetch_custom_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
+pub async fn fetch_custom_models(
+    base_url: String,
+    mut api_key: zeroize::Zeroizing<String>,
+) -> Result<Vec<String>, String> {
+    let api_key = SecretString::new(std::mem::take(&mut *api_key));
     if api_key.is_empty() {
         return Err("API Key 不能为空".to_string());
     }
@@ -161,15 +165,18 @@ pub async fn fetch_custom_models(base_url: String, api_key: String) -> Result<Ve
             .await
             .map_err(|e| e.to_string())?;
 
-        let response = match client
-            .get(url.as_str())
-            .header("Authorization", format!("Bearer {}", api_key))
-            .timeout(std::time::Duration::from_secs(15))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return Err(format!("请求失败: {}", e)),
+        let response_result = {
+            let authorization = zeroize::Zeroizing::new(format!("Bearer {}", api_key.expose()));
+            client
+                .get(url.as_str())
+                .header("Authorization", authorization.as_str())
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+        };
+        let response = match response_result {
+            Ok(response) => response,
+            Err(error) => return Err(format!("请求失败: {}", error)),
         };
 
         let status = response.status();

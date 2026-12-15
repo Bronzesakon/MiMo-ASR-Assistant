@@ -1,5 +1,5 @@
 //! MCP adapters. No network client, task scheduler or model credentials live here.
-use crate::{business::{self, dispatch}, outputs, provider, qwen};
+use crate::{business, queue::{self, Command, Receipt, SubmitItem}, outputs, provider, qwen};
 use serde_json::{json, Value};
 use std::time::Duration;
 use crate::AppState;
@@ -66,6 +66,47 @@ fn validate(schema:&Value,v:&Value)->Result<(),String>{
     Ok(())
 }
 
+fn encode<T:serde::Serialize>(value:&T)->Result<Value,String>{
+    serde_json::to_value(value).map_err(|_|"无法编码队列回执".into())
+}
+fn receipt_value(receipt:Receipt)->Result<Value,String>{
+    match receipt {
+        Receipt::Queue(value)=>encode(&value),
+        Receipt::Records(value)=>encode(&value),
+        Receipt::Record(value)=>encode(&value),
+        Receipt::Admissions(value)=>encode(&value),
+        Receipt::Task(value)=>encode(&value),
+        Receipt::Prompts(value)=>encode(&value),
+        Receipt::SettingsReloaded=>Ok(json!({"ok":true})),
+        Receipt::Removed=>Ok(Value::Null),
+    }
+}
+async fn dispatch_value(h:&std::sync::Arc<AppState>,command:Command)->Result<Value,String>{
+    receipt_value(queue::dispatch(h,command).await?)
+}
+fn prompt_command(args:&Value)->Result<Command,String>{
+    let id=||args.get("id").unwrap_or(&args["prompt_id"]).as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".into());
+    let required=|key:&str|args[key].as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".into());
+    match args["action"].as_str(){
+        Some("list")=>Ok(Command::PromptsList),
+        Some("select")=>Ok(Command::PromptSelect(id()?)),
+        Some("create")=>Ok(Command::PromptCreate{title:required("title")?,content:required("content")?}),
+        Some("update")=>Ok(Command::PromptUpdate{id:id()?,title:args["title"].as_str().map(str::to_owned),content:required("content")?}),
+        Some("sort")=>Ok(Command::PromptSort(serde_json::from_value(args.get("ordered_ids").unwrap_or(&args["ids"]).clone()).map_err(|_|"缺少排序列表")?)),
+        _=>Err("未知提示词操作".into()),
+    }
+}
+fn task_command(args:&Value)->Result<Command,String>{
+    let id=args["id"].as_str().filter(|s|!s.trim().is_empty()).ok_or("参数无效")?.to_owned();
+    match args["action"].as_str(){
+        Some("pause")=>Ok(Command::TaskPause{id}),
+        Some("resume")=>Ok(Command::TaskResume{id}),
+        Some("retry")=>Ok(Command::TaskRetry{id}),
+        Some("cancel")=>Ok(Command::TaskCancel{id}),
+        _=>Err("当前任务状态不支持此操作".into()),
+    }
+}
+
 async fn confirm(h:&std::sync::Arc<AppState>,what:&'static str)->Result<(),String>{
     let app=h.clone();
     let approved=tokio::task::spawn_blocking(move||(app.desktop.confirm)(what)).await.unwrap_or(false);
@@ -76,10 +117,12 @@ async fn confirm(h:&std::sync::Arc<AppState>,what:&'static str)->Result<(),Strin
 async fn settings(h:&std::sync::Arc<AppState>)->Result<Value,String>{
     let mut v=business::business_get(h.clone())?;
     if let Some(map)=v.as_object_mut(){map.remove("executable");map.remove("workspace");}
-    let c=h.config.snapshot().await.config;
-    v["mimo_provider"]=json!(c.asr_provider);
-    v["mimo_key"]=json!(if c.provider_keys.get(&c.asr_provider).is_some_and(|k|!k.is_empty()) {"********"}else{""});
-    v["polish"]=json!({"model":c.polish_model,"provider":c.polish_provider});
+    let snapshot=h.config.snapshot().await;
+    let config=&snapshot.config;
+    if let Some(map)=v.as_object_mut(){map.remove("executable");map.remove("workspace");}
+    v["mimo_provider"]=json!(config.asr_provider);
+    v["mimo_key"]=json!(if snapshot.credentials.provider_keys.get(&config.asr_provider).copied().unwrap_or(false) {"********"}else {""});
+    v["polish"]=json!({"model":config.polish_model,"provider":config.polish_provider});
     v["model"]=json!(if v["provider"]=="qwen"{FLASH}else{"mimo-v2.5-asr"});
     Ok(v)
 }
@@ -93,15 +136,23 @@ async fn configure(h:&std::sync::Arc<AppState>,args:Value)->Result<Value,String>
     else if let Some(p)=args.get("polish"){
         let id=p["provider"].as_str().ok_or("缺少规整服务商")?;
         let model=p["model"].as_str().ok_or("缺少规整模型")?.to_string();
-        if !provider::get_providers().iter().any(|a|a.id==id && a.chat_models.contains(&model)) && !snap.config.custom_providers.iter().any(|a|a.id==id && a.models.contains(&model)){return Err("请先在应用中配置该规整模型".into());}
-        repo.set_polish_selection(snap.revision,id.into(),model).await
+        let custom_id = id.strip_prefix("custom_").unwrap_or(id);
+        let selected = if provider::get_providers().iter().any(|a|a.id==id && a.chat_models.contains(&model)) {
+            id.to_owned()
+        } else if snap.config.custom_providers.iter().any(|a|a.id==custom_id && a.models.contains(&model)) {
+            format!("custom_{custom_id}")
+        } else {return Err("请先在应用中配置该规整模型".into());};
+        repo.set_polish_selection(snap.revision,selected,model).await
     }else{
         if args["qwen"].as_object().is_some_and(|q|q.len()>1 || q.contains_key("base_url") || q.contains_key("workspace_id") || q.contains_key("region")) {confirm(h,"允许客户端更改百炼连接或多项识别参数？").await?;}
-        business::business_set(h.clone(),args).map_err(|_|"设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
+        let patch: crate::business::BusinessSettingsPatch = serde_json::from_value(args)
+            .map_err(|_| "设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
+        business::business_update_typed(h.clone(), None, patch, None)
+            .map_err(|_| "设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
         return settings(h).await;
     };
     changed.map_err(|_|"设置已变更或保存失败，请重新读取")?;
-    dispatch(h,"settings_reload",json!({})).await?;
+    queue::dispatch(h,Command::SettingsReload).await?;
     settings(h).await
 }
 
@@ -114,12 +165,12 @@ async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,
     let mut indices=Vec::new();
     for(i,path) in paths.iter().enumerate(){
         match outputs::prepare(&settings,cwd,path.as_str().ok_or("无效文件名")?,args["output_dir"].as_str()){
-            Ok((path,dir))=>{indices.push(i);items.push(json!({"id":business::next_id(),"path":path,"outputDir":dir}));}
+            Ok((path,dir))=>{indices.push(i);items.push(SubmitItem{id:business::next_id(),path,output_dir:dir});}
             Err(_)=>results[i]=json!({"status":"rejected","error":"请检查音视频格式、文件存在性和工作区授权"}),
         }
     }
     if !items.is_empty(){
-        let admitted=dispatch(h,"submit",json!({"items":items})).await?;
+        let admitted=dispatch_value(h,Command::Submit(items)).await?;
         let rows=admitted.as_array().filter(|a|a.len()==indices.len()).ok_or("任务回执不完整，请查询记录")?;
         for(i,row) in indices.into_iter().zip(rows){results[i]=row.clone();}
     }
@@ -130,16 +181,17 @@ async fn record_operation(h:&std::sync::Arc<AppState>,name:&str,args:&Value)->Re
     let end=tokio::time::Instant::now()+Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(15));
     loop {
         if !business::load(h)?.mcp_enabled{return Err("MCP 服务已停用".into());}
-        let row=dispatch(h,"records",json!({"id":args["id"]})).await?;
+        let receipt=queue::dispatch(h,Command::Records(Some(args["id"].as_str().unwrap_or_default().to_owned()))).await?;
+        let Receipt::Record(record)=receipt else{return Err("记录格式错误".into());};
         match name {
             "export"=>{
                 let formats:Vec<String>=serde_json::from_value(args.get("formats").cloned().unwrap_or_else(||json!(["txt","json","meta"]))).map_err(|_|"无效导出格式")?;
-                let paths=outputs::export(h,&row,&formats,args["speakers"].as_bool().unwrap_or(true),args["output_dir"].as_str())?;
+                let paths=outputs::export(h,&record,&formats,args["speakers"].as_bool().unwrap_or(true),args["output_dir"].as_str())?;
                 return Ok(json!({"id":args["id"],"paths":paths}));
             }
-            "open_output"=>{outputs::open(h,&row)?;return Ok(json!({"id":args["id"],"opened":true}));}
-            _ if matches!(row["status"].as_str(),Some("completed"|"failed"|"cancelled"|"paused"))=>return Ok(row),
-            _ if tokio::time::Instant::now()>=end=>return Ok(json!({"id":args["id"],"status":row["status"],"timed_out":true})),
+            "open_output"=>{outputs::open(h,&record)?;return Ok(json!({"id":args["id"],"opened":true}));}
+            _ if record.summary.status.is_some_and(|status|status.is_terminal())=>return encode(&record),
+            _ if tokio::time::Instant::now()>=end=>{let status=encode(&record.summary.status)?;return Ok(json!({"id":args["id"],"status":status,"timed_out":true}));}
             _=>tokio::time::sleep(Duration::from_millis(500)).await,
         }
     }
@@ -154,7 +206,7 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
     match name {
         "capabilities"=>{
             let models:Vec<_>=provider::get_providers().iter().map(|p|json!({"id":p.id,"asr":p.asr_models,"polish":p.chat_models})).collect();
-            Ok(json!({"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch(h,"queue",json!({})).await?}))
+            Ok(json!({"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch_value(h,Command::Queue).await?}))
         }
         "settings"=>settings(h).await,
         "configure"=>configure(h,args).await,
@@ -166,9 +218,13 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
         "wait"|"export"|"open_output"=>record_operation(h,name,&args).await,
         "prompts"=>{
             if matches!(args["action"].as_str(),Some("update"|"sort")){confirm(h,"允许客户端修改或重新排序提示词？").await?;}
-            dispatch(h,name,args).await
+            dispatch_value(h,prompt_command(&args)?).await
         }
-        "queue"|"records"|"polish"|"cancel_polish"|"task"=>dispatch(h,name,args).await,
+        "queue"=>dispatch_value(h,Command::Queue).await,
+        "records"=>dispatch_value(h,Command::Records(args["id"].as_str().map(str::to_owned))).await,
+        "task"=>dispatch_value(h,task_command(&args)?).await,
+        "polish"=>dispatch_value(h,Command::Polish{id:args["id"].as_str().ok_or("参数无效")?.to_owned(),prompt_id:args["prompt_id"].as_str().map(str::to_owned)}).await,
+        "cancel_polish"=>dispatch_value(h,Command::CancelPolish{id:args["id"].as_str().ok_or("参数无效")?.to_owned()}).await,
         _=>Err("未声明的工具".into()),
     }
 }

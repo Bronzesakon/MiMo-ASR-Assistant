@@ -3,7 +3,8 @@
 
 use crate::business::{self, Settings};
 use crate::constants::{IMPORT_EXTENSIONS, MAX_EXPORT_BYTES};
-use serde_json::Value;
+use crate::queue::{FlashChunk, FlashParameters, FlashUsage, SpeakerRef, TaskDetail, TaskSource};
+use serde::Serialize;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -200,56 +201,61 @@ pub(crate) fn guard_input(settings: &Settings, path: &str) -> Result<impl Send, 
     Ok((root, chain))
 }
 
-fn destination(root: &Root, record: &Value, dir: Option<&str>) -> Result<PathBuf, String> {
-    let raw = dir.filter(|p| !p.is_empty()).or_else(|| record["outputDir"].as_str())
+fn destination(root: &Root, record_dir: Option<&str>, dir: Option<&str>) -> Result<PathBuf, String> {
+    let raw = dir.filter(|path| !path.is_empty()).or(record_dir)
         .ok_or("记录没有输出目录")?;
     resolve(&root.path, &root.path, raw, true)
 }
 
-pub fn open(handle: &std::sync::Arc<AppState>, record: &Value) -> Result<(), String> {
+pub fn open(handle: &std::sync::Arc<AppState>, record: &TaskDetail) -> Result<(), String> {
     let root = Root::new(&business::load(handle)?)?;
-    let dir = destination(&root, record, None)?;
+    let dir = destination(&root, record.output_dir.as_deref(), None)?;
     let _guard = root.directory(&dir, Mode::Existing)?;
     win::show_folder(&string(&dir)?)
 }
 
-fn items(value: &Value) -> &[Value] {
-    value.as_array().map(Vec::as_slice).unwrap_or_default()
+fn append_speaker_part<'a>(
+    out: &mut String,
+    remaining: &mut &'a str,
+    text: &str,
+    speaker_id: Option<u64>,
+    previous: &mut Option<Option<u64>>,
+    chunk: &FlashChunk,
+    labelled: &mut bool,
+) -> bool {
+    if text.is_empty() { return true; }
+    let Some((prefix, tail)) = remaining.split_once(text) else { return false; };
+    out.push_str(prefix);
+    *remaining = tail;
+    if *previous != Some(speaker_id) {
+        if !out.is_empty() { out.push('\n'); }
+        if let Some(speaker_id) = speaker_id {
+            *labelled = true;
+            out.push_str(&format!("[分片 {} · {}–{} ms · 说话人 {}] ", chunk.index, chunk.start_ms, chunk.end_ms, speaker_id));
+        }
+        *previous = Some(speaker_id);
+    }
+    out.push_str(text);
+    true
 }
 
-fn speaker_text(record: &Value) -> Option<String> {
+fn speaker_text(record: &TaskDetail) -> Option<String> {
     let mut out = String::new();
     let mut labelled = false;
-    // 同步响应可能只有最后一句的时间轴。只向完整原文插入标签，不用局部句词重建正文。
-    let mut remaining = record["text"].as_str()?;
-    for chunk in items(&record["chunks"]) {
-        let index = chunk["index"].as_u64()?;
-        let start = chunk["start_ms"].as_u64()?;
-        let end = chunk["end_ms"].as_u64()?;
+    let mut remaining = record.text.as_deref()?;
+    for chunk in &record.chunks {
         let mut previous = None;
-        for sentence in items(&chunk["sentences"]) {
-            let words = items(&sentence["words"]);
-            let parts = if words.iter().any(|w| w["speaker_id"].is_u64()) {
-                words
-            } else {
-                std::slice::from_ref(sentence)
-            };
-            for part in parts {
-                let word = part["text"].as_str()?;
-                if word.is_empty() { continue; }
-                let (prefix, tail) = remaining.split_once(word)?;
-                out.push_str(prefix);
-                remaining = tail;
-                let id = part["speaker_id"].as_u64().or_else(|| sentence["speaker_id"].as_u64());
-                if previous != Some(id) {
-                    if !out.is_empty() { out.push('\n'); }
-                    if let Some(id) = id {
-                        labelled = true;
-                        out.push_str(&format!("[分片 {index} · {start}–{end} ms · 说话人 {id}] "));
+        for sentence in &chunk.sentences {
+            if sentence.words.iter().any(|word| word.speaker_id.is_some()) {
+                for word in &sentence.words {
+                    if !append_speaker_part(&mut out, &mut remaining, &word.text,
+                        word.speaker_id.or(sentence.speaker_id), &mut previous, chunk, &mut labelled) {
+                        return None;
                     }
-                    previous = Some(id);
                 }
-                out.push_str(word);
+            } else if !append_speaker_part(&mut out, &mut remaining, &sentence.text,
+                sentence.speaker_id, &mut previous, chunk, &mut labelled) {
+                return None;
             }
         }
     }
@@ -257,13 +263,36 @@ fn speaker_text(record: &Value) -> Option<String> {
     labelled.then_some(out)
 }
 
-fn render(record: &Value, formats: &[String], speakers: bool) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+#[derive(Serialize)]
+struct ExportMetadata<'a> {
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    source: TaskSource,
+    model: &'a str,
+    duration_ms: u64,
+    parameters: &'a FlashParameters,
+    usage: &'a FlashUsage,
+    speakers: &'a [SpeakerRef],
+}
+
+#[derive(Serialize)]
+struct ExportJson<'a> {
+    #[serde(flatten)]
+    metadata: ExportMetadata<'a>,
+    text: Option<&'a str>,
+    #[serde(rename = "polished_text")]
+    polished_text: Option<&'a str>,
+    chunks: &'a [FlashChunk],
+}
+
+fn render(record: &TaskDetail, formats: &[String], speakers: bool) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     if formats.is_empty() || formats.len() > 4 {
         return Err("请选择导出格式".into());
     }
     let mut result = Vec::new();
-    let text = record["text"].as_str().unwrap_or_default();
-    let polished = record["polished_text"].as_str().unwrap_or_default();
+    let text = record.text.as_deref().unwrap_or_default();
+    let polished = record.polished_text.as_deref().unwrap_or_default();
     let labelled = speakers.then(|| speaker_text(record)).flatten();
     let plain = labelled.as_deref().unwrap_or(text);
     for format in formats {
@@ -277,17 +306,28 @@ fn render(record: &Value, formats: &[String], speakers: bool) -> Result<Vec<(&'s
                 ("md", md.into_bytes())
             }
             "json" | "meta" => {
-                let mut fields = serde_json::Map::new();
-                for key in ["id", "name", "source", "model", "duration_ms", "parameters", "usage", "speakers"] {
-                    if let Some(v) = record.get(key) { fields.insert(key.into(), v.clone()); }
-                }
-                let suffix = if format == "json" {
-                    for key in ["text", "polished_text", "chunks"] {
-                        fields.insert(key.into(), record[key].clone());
-                    }
-                    "json"
-                } else { "meta.json" };
-                (suffix, serde_json::to_vec_pretty(&fields).map_err(|_| "无法生成结构化结果")?)
+                let metadata = ExportMetadata {
+                    id: &record.summary.id,
+                    name: record.summary.name.as_deref(),
+                    source: record.summary.source,
+                    model: &record.summary.model,
+                    duration_ms: record.summary.duration_ms,
+                    parameters: &record.parameters,
+                    usage: &record.usage,
+                    speakers: &record.speakers,
+                };
+                let (suffix, bytes) = if format == "json" {
+                    let document = ExportJson {
+                        metadata,
+                        text: record.text.as_deref(),
+                        polished_text: record.polished_text.as_deref(),
+                        chunks: &record.chunks,
+                    };
+                    ("json", serde_json::to_vec_pretty(&document).map_err(|_| "无法生成结构化结果")?)
+                } else {
+                    ("meta.json", serde_json::to_vec_pretty(&metadata).map_err(|_| "无法生成结构化结果")?)
+                };
+                (suffix, bytes)
             }
             _ => return Err("仅支持 txt、md、json、meta 导出".into()),
         };
@@ -301,7 +341,7 @@ fn render(record: &Value, formats: &[String], speakers: bool) -> Result<Vec<(&'s
 
 pub fn export(
     handle: &std::sync::Arc<AppState>,
-    record: &Value,
+    record: &TaskDetail,
     formats: &[String],
     speakers: bool,
     output_dir: Option<&str>,
@@ -309,11 +349,10 @@ pub fn export(
     save(&business::load(handle)?, record, formats, speakers, output_dir)
 }
 
-fn save(settings: &Settings, record: &Value, formats: &[String], speakers: bool, output_dir: Option<&str>) -> Result<Vec<String>, String> {
+fn save(settings: &Settings, record: &TaskDetail, formats: &[String], speakers: bool, output_dir: Option<&str>) -> Result<Vec<String>, String> {
     let root = Root::new(settings)?;
-    let dir = destination(&root, record, output_dir)?;
-    let name = record["name"].as_str().or_else(|| record["source"].as_str()?.rsplit(['/', '\\']).next());
-    let base = match name {
+    let dir = destination(&root, record.output_dir.as_deref(), output_dir)?;
+    let base = match record.summary.name.as_deref() {
         Some("manual" | "mcp" | "ai") | None => "转写结果",
         Some(name) => stem(name)?,
     };
@@ -499,7 +538,7 @@ mod win {
         pub fn new(parent: &File) -> Result<Self, String> {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             for _ in 0..32 {
-                let name = format!(".mimo-{}-{}-{}.tmp", std::process::id(), chrono::Utc::now().timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed));
+                let name = format!(".mimo-{}-{}-{}.tmp", std::process::id(), crate::log::unix_micros(), NEXT.fetch_add(1, Ordering::Relaxed));
                 match child(parent, &name, 0x40000000 | DELETE, FILE_CREATE, false) {
                     Ok(file) => return Ok(Self { file, keep: false }),
                     Err(COLLISION) => continue,
@@ -557,16 +596,43 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::queue::{FlashSentence, FlashWord, PolishStage, TaskStatus, TaskSummary};
+    use serde_json::Value;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn detail(name: &str, text: &str, output_dir: Option<String>) -> TaskDetail {
+        TaskDetail {
+            summary: TaskSummary {
+                id: "test".into(),
+                name: Some(name.into()),
+                filename: Some(name.into()),
+                source: TaskSource::Manual,
+                status: Some(TaskStatus::Completed),
+                progress: Some(100),
+                polish_stage: Some(PolishStage::Idle),
+                error: None,
+                model: "test".into(),
+                duration_ms: 0,
+                paths: Vec::new(),
+            },
+            text: Some(text.into()),
+            polished_text: None,
+            parameters: FlashParameters::default(),
+            usage: FlashUsage::default(),
+            chunks: Vec::new(),
+            speakers: Vec::new(),
+            output_dir,
+            queued_operation: None,
+        }
+    }
 
     struct Sandbox(PathBuf);
     impl Sandbox {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!("mimo-输出-{}-{}-{}", std::process::id(),
-                chrono::Utc::now().timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed)));
+                crate::log::unix_micros(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -661,7 +727,7 @@ mod tests {
         }
         if symlink_dir(&outside.0, dir.0.join("link")).is_ok() {
             assert!(prepare(&settings, "", "link/a.mp3", None).is_err());
-            let record = json!({"text":"x", "name":"a.mp3", "outputDir":"link/sub"});
+            let record = detail("a.mp3", "x", Some("link/sub".into()));
             assert!(save(&settings, &record, &["txt".into()], false, None).is_err());
             assert!(!outside.0.join("sub").exists());
         }
@@ -669,11 +735,28 @@ mod tests {
 
     #[test]
     fn speaker_zero_and_word_ids_are_local_to_the_chunk() {
-        let record = json!({"text":"前文甲乙。丙结尾", "polished_text":"规整", "chunks":[
-            {"index":1,"start_ms":0,"end_ms":2000,"sentences":[{"text":"甲","speaker_id":0}]},
-            {"index":2,"start_ms":2000,"end_ms":3000,"sentences":[{"words":[
-                {"text":"乙","speaker_id":0,"punctuation":"。"},{"text":"丙","speaker_id":1}]}]}
-        ]});
+        let mut record = detail("audio.wav", "前文甲乙。丙结尾", None);
+        record.polished_text = Some("规整".into());
+        record.chunks = vec![
+            FlashChunk {
+                index: 1,
+                start_ms: 0,
+                end_ms: 2000,
+                sentences: vec![FlashSentence { text: "甲".into(), speaker_id: Some(0), ..Default::default() }],
+            },
+            FlashChunk {
+                index: 2,
+                start_ms: 2000,
+                end_ms: 3000,
+                sentences: vec![FlashSentence {
+                    words: vec![
+                        FlashWord { text: "乙".into(), punctuation: "。".into(), speaker_id: Some(0), ..Default::default() },
+                        FlashWord { text: "丙".into(), speaker_id: Some(1), ..Default::default() },
+                    ],
+                    ..Default::default()
+                }],
+            },
+        ];
         let labelled = speaker_text(&record).unwrap();
         assert_eq!(labelled.matches("说话人 0").count(), 2);
         assert!(labelled.contains("分片 2 · 2000–3000 ms · 说话人 0] 乙。"));
@@ -692,7 +775,7 @@ mod tests {
             let input = dest.join("会议.wav");
             fs::write(&input, b"RIFF\0\0\0\0WAVE").unwrap();
             let guard = guard_input(&settings, input.to_str().unwrap()).unwrap();
-            let row = json!({"name":"会议.wav", "text":"正文", "outputDir":dest});
+            let row = detail("会议.wav", "正文", Some(string(&dest).unwrap()));
             let paths = save(&settings, &row, &["txt".into()], false, None).unwrap();
             assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "正文");
             assert!(fs::rename(&input, dest.join("other.wav")).is_err());
@@ -711,8 +794,8 @@ mod tests {
         fs::create_dir_all(&dest).unwrap();
         let old = dest.join("原稿.json");
         fs::write(&old, b"old").unwrap();
-        let record = json!({"id":"x", "source":"mcp", "name":"原稿.mp3", "text":"文字",
-            "model":"test", "chunks":[], "outputDir":dest, "qwen_key":"not-exported"});
+        let mut record = detail("原稿.mp3", "文字", Some(string(&dest).unwrap()));
+        record.summary.source = TaskSource::Mcp;
         let formats = ["txt", "md", "json", "meta"].map(String::from);
         let paths = save(&settings, &record, &formats, false, None).unwrap();
         assert_eq!(paths.len(), 4);
