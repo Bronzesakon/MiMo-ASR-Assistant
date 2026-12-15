@@ -32,10 +32,6 @@ pub struct BusinessSettingsSnapshot {
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct QwenOptionsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker_diarization_enabled: Option<bool>,
@@ -55,7 +51,7 @@ pub struct QwenOptionsPatch {
 
 impl QwenOptionsPatch {
     pub fn is_empty(&self) -> bool {
-        self.region.is_none() && self.workspace_id.is_none() && self.base_url.is_none()
+        self.base_url.is_none()
             && self.speaker_diarization_enabled.is_none() && self.keep_dialect.is_none()
             && self.language_hints.is_none() && self.vocabulary.is_none() && self.vocabulary_id.is_none()
             && self.context.is_none() && self.sse.is_none()

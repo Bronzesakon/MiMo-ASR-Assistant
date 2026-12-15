@@ -1,4 +1,4 @@
-use crate::{components, markdown::MarkdownView};
+use crate::{components, design, markdown::MarkdownView};
 use eframe::egui::{self, RichText};
 use mimo_core::{TaskDetail, TaskStatus};
 
@@ -44,10 +44,15 @@ impl Default for TextPane {
 
 impl TextPane {
     fn show(&mut self, ui: &mut egui::Ui, file: &str, field: &'static str, title: &str, text: &str) {
+        let p = design::current_palette(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(title);
-            ui.selectable_value(&mut self.formatted, true, "Markdown");
-            ui.selectable_value(&mut self.formatted, false, "纯文本");
+            ui.label(RichText::new(title).strong().size(13.5));
+            if components::tab(ui, self.formatted, "Markdown").clicked() {
+                self.formatted = true;
+            }
+            if components::tab(ui, !self.formatted, "纯文本").clicked() {
+                self.formatted = false;
+            }
             if !self.follow && ui.small_button("回到底部").clicked() {
                 self.follow = true;
                 self.bottom = true;
@@ -63,7 +68,10 @@ impl TextPane {
         }
         let result = scroll.show_viewport(ui, |ui, viewport| {
             if text.is_empty() {
-                ui.weak(if field == "text" { "转写结果将在这里显示" } else { "规整结果将在这里显示" });
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(if field == "text" { "转写结果将在这里显示" } else { "规整结果将在这里显示" }).size(13.0).color(p.muted));
+                });
             } else {
                 self.markdown.show_viewport(ui, viewport, self.formatted, text);
             }
@@ -128,8 +136,8 @@ fn time(ms: u64) -> String {
 
 fn range(start: Option<u64>, end: Option<u64>) -> String {
     match (start, end) {
-        (Some(start), Some(end)) => format!("{} – {}", time(start), time(end)),
-        (Some(start), None) => format!("{} – 未提供", time(start)),
+        (Some(start), Some(end)) => format!("{} - {}", time(start), time(end)),
+        (Some(start), None) => format!("{} - 未提供", time(start)),
         _ => "未提供时间".into(),
     }
 }
@@ -139,8 +147,7 @@ impl Workspace {
         let mut actions = Vec::new();
         let Some(record) = record.filter(|record| !record.summary.id.is_empty()) else {
             self.confirmation = None;
-            components::empty(ui, "选择一份录音", |ui| {
-                components::muted(ui, "从文件列表选择记录，查看转写和规整结果");
+            components::empty(ui, "选择一份录音", "从文件列表选择记录，查看原文、规整稿与时间轴，或导入新的音视频文件。", |ui| {
                 if components::primary(ui, "导入文件").clicked() {
                     actions.push(Action::Import);
                 }
@@ -162,30 +169,33 @@ impl Workspace {
         let polished = record.polished_text.as_deref().unwrap_or_default();
         let status = record.summary.status.unwrap_or(TaskStatus::Waiting);
         let state = controls(status, !text.is_empty(), pending);
+        let p = design::current_palette(ui);
+        ui.add_space(2.0);
         ui.add(egui::Label::new(RichText::new(record.summary.name.as_deref().unwrap_or("未命名文件")).size(21.0).strong()).truncate());
         ui.horizontal_wrapped(|ui| {
-            ui.label(status_label(status));
+            components::status(ui, status_label(status), components::task_status_color(&p, status));
             if record.summary.duration_ms > 0 {
-                ui.weak(time(record.summary.duration_ms));
+                ui.label(RichText::new(time(record.summary.duration_ms)).size(12.0).color(p.muted));
             } else {
-                ui.weak("时长未提供");
+                ui.label(RichText::new("时长未提供").size(12.0).color(p.muted));
             }
             let model = record.summary.model.as_str();
-            if !model.is_empty() { ui.add(egui::Label::new(RichText::new(model).weak()).wrap()); }
+            if !model.is_empty() { ui.add(egui::Label::new(RichText::new(model).size(12.0).color(p.muted)).wrap()); }
             if pending { ui.spinner(); }
         });
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             if let Some((label, action)) = state.primary {
-                if ui.button(label).clicked() { actions.push(action); }
+                if components::primary(ui, label).clicked() { actions.push(action); }
             }
-            if state.polish && ui.button(if polished.is_empty() { "规整文稿" } else { "重新规整" }).clicked() {
+            if state.polish && components::secondary(ui, if polished.is_empty() { "规整文稿" } else { "重新规整" }).clicked() {
                 actions.push(Action::Polish);
             }
             if let Some(action) = state.cancel {
-                if ui.button(if action == Action::CancelPolish { "取消规整" } else { "取消任务" }).clicked() { actions.push(action); }
+                if components::secondary(ui, if action == Action::CancelPolish { "取消规整" } else { "取消任务" }).clicked() { actions.push(action); }
             }
-            if !text.is_empty() && ui.button("复制原文").clicked() { ui.ctx().copy_text(text.to_owned()); }
-            if !polished.is_empty() && ui.button("复制规整稿").clicked() { ui.ctx().copy_text(polished.to_owned()); }
+            if !text.is_empty() && components::secondary(ui, "复制原文").clicked() { ui.ctx().copy_text(text.to_owned()); }
+            if !polished.is_empty() && components::secondary(ui, "复制规整稿").clicked() { ui.ctx().copy_text(polished.to_owned()); }
             ui.menu_button("导出", |ui| {
                 for (field, label, available) in [("text", "原文", !text.is_empty()), ("polished_text", "规整稿", !polished.is_empty())] {
                     for (format, suffix) in [("txt", "TXT"), ("md", "Markdown")] {
@@ -211,23 +221,30 @@ impl Workspace {
         });
         if matches!(status, TaskStatus::Processing | TaskStatus::Transcribing | TaskStatus::Pausing) {
             if let Some(progress) = record.summary.progress {
-                ui.add(egui::ProgressBar::new((progress as f32 / 100.0).clamp(0.0, 1.0)).show_percentage());
+                ui.add_space(2.0);
+                ui.add(egui::ProgressBar::new((progress as f32 / 100.0).clamp(0.0, 1.0)).desired_height(4.0).fill(p.accent).show_percentage());
             }
         }
         if let Some(error) = record.summary.error.as_deref().filter(|error| !error.is_empty()) {
-            ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap());
+            ui.add_space(2.0);
+            let background = egui::Color32::from_rgba_unmultiplied(p.danger.r(), p.danger.g(), p.danger.b(), 26);
+            egui::Frame::new().fill(background).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap());
+            });
         }
+        ui.add_space(4.0);
         ui.separator();
         let has_polished = !polished.is_empty() || status == TaskStatus::Polishing;
         let narrow = components::is_narrow(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.tab, Tab::Original, "原文");
-            ui.add_enabled_ui(has_polished, |ui| { ui.selectable_value(&mut self.tab, Tab::Polished, "规整稿"); });
-            ui.selectable_value(&mut self.tab, Tab::Timeline, "时间轴");
+            if components::tab(ui, self.tab == Tab::Original, "原文").clicked() { self.tab = Tab::Original; }
+            let polished_clicked = ui.add_enabled_ui(has_polished, |ui| components::tab(ui, self.tab == Tab::Polished, "规整稿")).inner.clicked();
+            if polished_clicked { self.tab = Tab::Polished; }
+            if components::tab(ui, self.tab == Tab::Timeline, "时间轴").clicked() { self.tab = Tab::Timeline; }
             if has_polished && !narrow {
-                ui.separator();
-                ui.selectable_value(&mut self.single, false, "对照");
-                ui.selectable_value(&mut self.single, true, "单栏");
+                ui.add_space(4.0);
+                if components::tab(ui, !self.single, "对照").clicked() { self.single = false; }
+                if components::tab(ui, self.single, "单栏").clicked() { self.single = true; }
             }
         });
         if self.tab == Tab::Polished && !has_polished { self.tab = Tab::Original; }
@@ -246,17 +263,23 @@ impl Workspace {
         if let Some(confirmation) = self.confirmation {
             let allowed = !pending && (confirmation == Confirmation::Remove || state.retry);
             let response = egui::Modal::new(egui::Id::unique(("workspace-confirm", file))).show(ui.ctx(), |ui| {
-                ui.set_max_width(380.0);
+                ui.set_max_width(400.0);
                 ui.heading(if confirmation == Confirmation::Retry { "重新转写这份录音？" } else { "移除这条记录？" });
+                ui.add_space(4.0);
                 ui.add(egui::Label::new(if confirmation == Confirmation::Retry {
                     "现有转写原文、规整稿和时间轴将被覆盖。建议先导出需要保留的结果。"
                 } else {
                     "记录将从列表移除，进行中的任务会取消。磁盘上的源音视频文件不会删除。"
                 }).wrap());
+                ui.add_space(8.0);
                 let mut result = None;
                 ui.horizontal(|ui| {
-                    if ui.button("保留").clicked() { result = Some(false); }
-                    if ui.add_enabled(allowed, egui::Button::new(if confirmation == Confirmation::Retry { "覆盖并重新转写" } else { "移除记录" })).clicked() { result = Some(true); }
+                    if components::secondary(ui, "保留").clicked() { result = Some(false); }
+                    if confirmation == Confirmation::Retry {
+                        if ui.add_enabled_ui(allowed, |ui| components::primary(ui, "覆盖并重新转写")).inner.clicked() { result = Some(true); }
+                    } else if ui.add_enabled_ui(allowed, |ui| components::danger(ui, "移除记录")).inner.clicked() {
+                        result = Some(true);
+                    }
                 });
                 result
             });

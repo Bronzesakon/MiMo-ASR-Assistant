@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Default)]
@@ -259,7 +259,7 @@ fn render_spans(ui: &mut egui::Ui, spans: &[Span], size: Option<f32>, quote: boo
             if span.emphasis { text=text.italics(); }
             if span.code { text=text.monospace(); }
             if let Some(size) = size { text = text.size(size); }
-            if span.link.is_some() { text = text.underline().color(Color32::from_rgb(99, 157, 235)); }
+            if span.link.is_some() { text = text.underline().color(ui.visuals().hyperlink_color); }
             if quote { text = text.color(ui.visuals().weak_text_color()); }
             ui.add(egui::Label::new(text).wrap().selectable(true));
         }

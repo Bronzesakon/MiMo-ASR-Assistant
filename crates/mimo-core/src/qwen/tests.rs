@@ -2,22 +2,37 @@ use super::*;
 use crate::state::{TaskRegistry,TaskEntry,TaskPhase,PauseCheckpoint};
 use std::sync::{Arc,atomic::AtomicBool};
 
-fn options() -> Options { Options {workspace_id:"ws-test".into(),..Options::default()} }
+const ASR_ENDPOINT: &str = "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
+const CHAT_BASE: &str = "https://maas.qianwenaiapi.com/compatible-mode/v1";
+
+fn options() -> Options { Options::default() }
 
 #[test]
-fn workspace_required_only_at_start_and_key_is_independent() {
+fn official_base_url_is_default_and_key_is_independent() {
     assert!(Options::default().validate().is_ok());
-    assert!(Session::new(Options::default(),crate::config_store::SecretString::new("key".into())).is_err());
+    assert_eq!(Options::default().endpoint().unwrap(), ASR_ENDPOINT);
+    assert_eq!(Options::default().chat_base_url().unwrap(), CHAT_BASE);
+    assert!(Session::new(options(),crate::config_store::SecretString::new("key".into())).is_ok());
     assert!(Session::new(options(),crate::config_store::SecretString::new(String::new())).is_err());
     assert!(Session::new(options(),crate::config_store::SecretString::new("key\r\nsecret".into())).is_err());
     let mut opt=options();
-    for base in ["http://localhost", "https://ws-test.cn-beijing.maas.aliyuncs.com.evil", "https://foo@ws-test.cn-beijing.maas.aliyuncs.com", "https://ws-test.ap-southeast-1.maas.aliyuncs.com", "https://ws-test.cn-beijing.maas.aliyuncs.com/?key=x"] {
+    for base in ["http://localhost", "https://maas.qianwenaiapi.com.evil", "https://foo@maas.qianwenaiapi.com", "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1", "https://maas.qianwenaiapi.com/?key=x", "https://maas.qianwenaiapi.com/compatible-mode/v1"] {
         opt.base_url=base.into();assert!(opt.validate().is_err());
     }
-    opt.base_url="https://ws-test.cn-beijing.maas.aliyuncs.com/api/v1/".into();
-    assert_eq!(opt.endpoint().unwrap(),options().endpoint().unwrap());
+    for base in ["https://maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com/", "https://maas.qianwenaiapi.com/api/v1", "https://maas.qianwenaiapi.com/api/v1/", ASR_ENDPOINT] {
+        opt.base_url=base.into();
+        assert_eq!(opt.endpoint().unwrap(),ASR_ENDPOINT);
+        assert_eq!(opt.chat_base_url().unwrap(),CHAT_BASE);
+    }
     assert!(serde_json::from_str::<Options>(r#"{"polish":true}"#).is_err());
     assert!(serde_json::from_str::<Options>(r#"{"context":[{"user":"abc","system":"x"}]}"#).is_err());
+
+    let mut legacy: Options = serde_json::from_str(r#"{"region":"ap-southeast-1","workspace_id":"ws-test","base_url":"https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1"}"#).unwrap();
+    legacy.normalize_legacy();
+    assert!(legacy.region.is_empty() && legacy.workspace_id.is_empty() && legacy.base_url.is_empty());
+    assert_eq!(legacy.endpoint().unwrap(), ASR_ENDPOINT);
+    let serialized=serde_json::to_string(&legacy).unwrap();
+    assert!(!serialized.contains("region") && !serialized.contains("workspace_id"));
 }
 
 #[test]
@@ -93,7 +108,7 @@ async fn pause_keeps_result_and_options() {
     assert!(registry.commit_pause("f",generation,ck,Some(session)).await);
     let entry=registry.tasks.lock().await.remove("f").unwrap();
     let session=entry.flash.unwrap();
-    assert_eq!(session.options.workspace_id,"ws-test");
+    assert_eq!(session.options.endpoint().unwrap(),ASR_ENDPOINT);
     assert_eq!(session.result.text,"第一片");
     assert!(!serde_json::to_string(&session.result).unwrap().contains("key"));
 }

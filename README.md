@@ -6,7 +6,7 @@
 
 本地音频转文字工具，支持 AI 规整、多文件并发处理。
 
-默认转写保留 MiMo，另可选择[百炼 Flash 3.1](docs/qwen-flash.md)。新配置默认用 [Qwen3.8 Flash 规整](docs/polish-models.md)。在设置中填写一套百炼 Key、地域和 Workspace 即可，两种调用需要分别有权限。
+默认转写保留 MiMo，另可选择[千问AI平台（百炼）Flash 3.1](docs/qwen-flash.md)。新配置默认用 [Qwen3.8 Flash 规整](docs/polish-models.md)。在设置中填写一套平台 API Key 即可：Base URL 留空使用官方地址，API Key 决定所属业务空间；两种调用需要分别有权限。
 
 可选的[内置 MCP](docs/mcp.md) 默认关闭。队列与历史共用，任务记录在本机以 Windows DPAPI 加密保存；导出文件为明文，请妥善保管。见[验证范围](docs/verification.md)。
 
@@ -50,7 +50,7 @@ G2 仍需由用户使用自有密钥独立完成「导入文件 → 转写 → �
 
 | 服务商 | 转写（ASR） | 规整（Chat） | Base URL |
 |--------|------------|-------------|----------|
-| 阿里云百炼 | `qwen-audio-3.1-asr-flash` | `qwen3.8-flash` | `https://{WorkspaceId}.{region}.maas.aliyuncs.com` |
+| 千问AI平台（百炼） | `qwen-audio-3.1-asr-flash` | `qwen3.8-flash` | 转写 `https://maas.qianwenaiapi.com/api/v1`<br>规整 `https://maas.qianwenaiapi.com/compatible-mode/v1` |
 | MiMo API | `mimo-v2.5-asr` | `mimo-v2.6-flash` | `https://api.xiaomimimo.com/v1` |
 | MiMo Token Plan | `mimo-v2.5-asr` | `mimo-v2.6-flash` | `https://token-plan-cn.xiaomimimo.com/v1` |
 | DeepSeek | — | `deepseek-v4-pro`、`deepseek-v4-flash` | `https://api.deepseek.com` |

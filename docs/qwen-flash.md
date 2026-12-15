@@ -1,14 +1,14 @@
 # Qwen-Audio 3.1 Flash 能力矩阵与接入边界
 
-2026-12-14 核对。以下为官方接口契约和产品设计，不是实测通过声明。唯一 Qwen 转写模型 `qwen-audio-3.1-asr-flash`；默认转写仍是 MiMo。新配置默认采用百炼 `qwen3.8-flash` 规整，保留已有模型选择。两项百炼服务共用地域、Workspace 和密钥，路径与协议各自独立。
+2026-12-15 按[千问AI平台文档](https://platform.qianwenai.com/docs/developer-guides/getting-started/introduction)重新核对 Base URL；其余能力边界沿用 2026-12-14 核对记录。以下为官方接口契约和产品设计，不是实测通过声明。唯一 Qwen 转写模型 `qwen-audio-3.1-asr-flash`；默认转写仍是 MiMo。新配置默认采用 `qwen3.8-flash` 规整，保留已有模型选择。两项服务共用平台 API Key，路径与协议各自独立；API Key 决定业务空间，URL 不再包含地域或 Workspace。
 
 ## 原生窗口范围
 
-Phase 2 的设置窗口支持选择转写服务、地域、Workspace、Base URL、密钥和说话人分离。下表中的方言、语言提示、热词、上下文和结构化时间轴属于接入设计，完整窗口控件尚未恢复。当前 MCP 参数见[调用说明](mcp.md)。
+Phase 2 的设置窗口支持选择转写服务、可选官方 Base URL、密钥和说话人分离。下表中的方言、语言提示、热词、上下文和结构化时间轴属于接入设计，完整窗口控件尚未恢复。当前 MCP 参数见[调用说明](mcp.md)。
 
 | 能力 | 官方契约与限制 | 产品处理 |
 |---|---|---|
-| HTTP | 北京 `cn-beijing`、新加坡 `ap-southeast-1`，`https://{WorkspaceId}.{region}.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`，Bearer | 显式选择服务商，不猜 Key 前缀；密钥独立加密，模型固定 |
+| HTTP | 统一 Base URL `https://maas.qianwenaiapi.com/api/v1`，同步端点 `POST https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation`，Bearer；OpenAI 兼容规整 Base URL 为 `https://maas.qianwenaiapi.com/compatible-mode/v1` | 显式选择服务商，不猜 Key 前缀；密钥独立加密，模型固定。可选 Base URL 留空即用官方地址，非空仅接受官方 HTTPS 域名 |
 | 本地音频 | 每次一个文件，≤5 分钟，≤2 GB，采样率不限；分离仅单声道。当前非实时规格表未单列本型号 Base64 上限，独立网关阈值待验证，不能套用 Qwen3-ASR 的 10 MB | 本地单声道 16 kHz WAV，限制原始及编码后体积，含重叠也不超限。最后一条 `user.content` 放 `type: input_audio`、`input_audio.data: data:audio/wav;base64,…`；参数 `format: wav`、`sample_rate: "16000"` |
 | 同步及 SSE | `X-DashScope-SSE: enable` 仍可能返回 application/json。SSE 的 `output.text` 是累计量；`output.sentence` 是当前句，`sentence_id` 从 1 起，`sentence_end` 前 `end_time` 可空 | 按响应类型解析，修订覆盖旧值，不能逐帧追加，不能把未完成帧当成功；同一请求的 usage 不逐帧累加 |
 | 说话人 | `speaker_diarization_enabled` 默认 false。开启后 `output.sentences[]` 含历史和当前句，结构与 `output.sentence` 一致；两者及各自 `words[]` 均可有 `speaker_id`，关闭时可省略或 null。0 是有效编号 | 分片序号 + 片起止时间 + 片内 ID；不合并不同请求的人物身份。关闭分离时不伪造标签 |
@@ -36,4 +36,4 @@ Phase 2 的设置窗口支持选择转写服务、地域、Workspace、Base URL�
 
 ## 官方来源
 
-[模型与地域价格](https://help.aliyun.com/zh/model-studio/qwen-audio-3-1-asr-flash) · [HTTP、SSE 与样例](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api) · [语种与方言](https://help.aliyun.com/zh/model-studio/asr-model) · [音频规格与非实时识别](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide) · [热词与上下文](https://help.aliyun.com/zh/model-studio/improve-asr-accuracy) · [计费](https://help.aliyun.com/zh/model-studio/model-pricing) · [限流](https://help.aliyun.com/zh/model-studio/rate-limit) · [错误码](https://help.aliyun.com/zh/model-studio/error-code)
+[千问AI平台入门与 Base URL](https://platform.qianwenai.com/docs/developer-guides/getting-started/introduction) · [非实时语音识别](https://platform.qianwenai.com/docs/developer-guides/speech/asr) · [Qwen-Audio ASR HTTP API](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api) · [模型页](https://platform.qianwenai.com/docs/models/qwen-audio-3-1-asr-flash) · [模型与地域价格](https://help.aliyun.com/zh/model-studio/qwen-audio-3-1-asr-flash) · [语种与方言](https://help.aliyun.com/zh/model-studio/asr-model) · [音频规格与非实时识别](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide) · [热词与上下文](https://help.aliyun.com/zh/model-studio/improve-asr-accuracy) · [计费](https://help.aliyun.com/zh/model-studio/model-pricing) · [限流](https://help.aliyun.com/zh/model-studio/rate-limit) · [错误码](https://help.aliyun.com/zh/model-studio/error-code)

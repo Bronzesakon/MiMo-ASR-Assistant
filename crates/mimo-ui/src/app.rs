@@ -199,21 +199,23 @@ impl eframe::App for App {
         let ctx=ui.ctx().clone();
         design::apply(&ctx,self.settings.as_ref().and_then(|s|s.theme()).map(|s|design::Theme::parse(&s)).unwrap_or(design::Theme::System));
         let dropped=ctx.input(|i|i.raw.dropped_files.iter().map(|f|f.path().to_owned()).collect::<Vec<_>>());if self.settings.is_none()&&!dropped.is_empty(){self.import(&ctx,dropped);}
-        egui::Panel::top("toolbar").exact_size(design::TOOLBAR).show(ui,|ui|{ui.horizontal_centered(|ui|{
-            ui.add(egui::Label::new(RichText::new("听稿").size(18.0).strong()));
+        let p=design::current_palette(ui);
+        egui::Panel::top("toolbar").exact_size(design::TOOLBAR).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(design::PAD as i8,0))).show(ui,|ui|{ui.horizontal_centered(|ui|{
+            ui.add(egui::Label::new(RichText::new("听稿").size(19.0).strong()));
+            ui.add_space(4.0);
             if components::primary(ui,"导入文件").clicked(){if let Some(paths)=rfd::FileDialog::new().add_filter("音视频",mimo_core::constants::IMPORT_EXTENSIONS).pick_files(){self.import(&ctx,paths);}}
             let current=self.record.as_ref().and_then(|r|r.summary.name.as_deref()).or_else(||self.files.iter().find(|f|f.id==self.selected).and_then(|f|f.name.as_deref().or(f.filename.as_deref()))).unwrap_or("");
-            if !current.is_empty(){ui.add(egui::Label::new(RichText::new(current).weak()).truncate());}
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if components::icon_button(ui,"⚙","设置").clicked(){self.open_settings(&ctx,None);}
+            if !current.is_empty(){ui.add_space(4.0);ui.add(egui::Label::new(RichText::new(current).size(13.0).color(p.muted)).truncate());}
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if components::secondary(ui,"设置").clicked(){self.open_settings(&ctx,None);}
             if self.pending{ui.spinner();}else if !self.notice.is_empty(){components::muted(ui,&self.notice);}});
         });});
-        egui::Panel::bottom("statusbar").exact_size(design::STATUSBAR).show(ui,|ui|{ui.horizontal_centered(|ui|{
+        egui::Panel::bottom("statusbar").exact_size(design::STATUSBAR).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(design::PAD as i8,0))).show(ui,|ui|{ui.horizontal_centered(|ui|{
             components::muted(ui,&format!("{} 个文件",self.files.len()));
-            let running=self.queue.running.iter().filter(|f|matches!(f.status,Some(TaskStatus::Processing|TaskStatus::Transcribing|TaskStatus::Polishing))).count();if running>0{components::muted(ui,&format!("{} 个进行中",running));}
+            let running=self.queue.running.iter().filter(|f|matches!(f.status,Some(TaskStatus::Processing|TaskStatus::Transcribing|TaskStatus::Polishing))).count();if running>0{ui.add_space(4.0);components::muted(ui,&format!("{} 个进行中",running));}
         });});
         let width=ui.available_width();let sidebar=design::sidebar_width(width);
-        egui::Panel::left("files").resizable(true).default_size(sidebar).min_size(design::SIDEBAR_NARROW).max_size(design::SIDEBAR).show(ui,|ui|{let actions=self.file_list.show(ui,&self.files,&self.selected);self.handle_list(&ctx,actions);});
-            egui::CentralPanel::default().show(ui,|ui|{let actions=self.workspace.show(ui,self.record.as_ref(),self.pending);self.handle_workspace(&ctx,actions);});
+        egui::Panel::left("files").resizable(true).default_size(sidebar).min_size(design::SIDEBAR_NARROW).max_size(design::SIDEBAR).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(14,12))).show(ui,|ui|{let actions=self.file_list.show(ui,&self.files,&self.selected);self.handle_list(&ctx,actions);});
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas).inner_margin(egui::Margin::symmetric(24,18))).show(ui,|ui|{let actions=self.workspace.show(ui,self.record.as_ref(),self.pending);self.handle_workspace(&ctx,actions);});
         if let Some(settings)=&mut self.settings {let keep=settings.show(&ctx,&self.core);if !keep{self.settings=None;}}
     }
 }

@@ -1,12 +1,12 @@
 # 转写后润色：百炼模型选择
 
-截至 2026-12-14，**仅依据阿里云百炼官方资料分析，未调用真实模型，未做润色质量、时延或费用实测**。这里的润色指对已有转写文本补标点、分段、消除口头重复，保留事实与说话人，不是重新识别音频。
+截至 2026-12-14（2026-12-15 按千问AI平台文档更新兼容接口 Base URL），**仅依据官方资料分析，未调用真实模型，未做润色质量、时延或费用实测**。这里的润色指对已有转写文本补标点、分段、消除口头重复，保留事实与说话人，不是重新识别音频。
 
 ## 应用默认值与账号
 
 新配置默认选「阿里云百炼」的 `qwen3.8-flash`。已有有效选择继续使用原服务商和模型；MiMo 转写与规整、DeepSeek 直连及自定义服务商的账号不变。百炼规整使用与 Qwen 转写相同的百炼账号，不要求先用 Qwen 转写，也不使用 MiMo 或 DeepSeek 直连密钥。缺少百炼配置时需补齐账号或改选其他服务商，不自动把原文转发给别家。
 
-按[百炼 OpenAI 兼容 Chat 接口](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)使用 `POST /compatible-mode/v1/chat/completions`，仅传文本消息。Qwen3.8 Flash [默认开启思考](https://help.aliyun.com/zh/model-studio/deep-thinking)，规整请求在 HTTP JSON 顶层显式传 `enable_thinking: false` 和 `stream: true`。流式正文来自 `choices[0].delta.content`，不拼接 `reasoning_content`。
+按[千问AI平台 OpenAI 兼容 Chat 接口](https://platform.qianwenai.com/docs/developer-guides/text-generation/quickstart)使用 `POST https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions`，仅传文本消息。Qwen3.8 Flash [默认开启思考](https://help.aliyun.com/zh/model-studio/deep-thinking)，规整请求在 HTTP JSON 顶层显式传 `enable_thinking: false` 和 `stream: true`。流式正文来自 `choices[0].delta.content`，不拼接 `reasoning_content`。
 
 ## 三款 Qwen Flash 是否适合润色
 

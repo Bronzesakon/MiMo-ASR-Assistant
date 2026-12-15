@@ -15,7 +15,7 @@ pub fn list() -> Value {
     let id=json!({"id":string});
     let boolean=json!({"type":"boolean"});
     let options=json!({"type":"object","additionalProperties":false,"properties":{
-        "region":{"enum":["cn-beijing","ap-southeast-1"]},"workspace_id":string,"base_url":{"type":"string"},
+        "base_url":{"type":"string"},
         "speaker_diarization_enabled":boolean,"keep_dialect":boolean,"sse":boolean,
         "language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4},
         "vocabulary_id":{"type":"string"},"vocabulary":{"type":"object","maxProperties":2000,"additionalProperties":{"enum":[1,2,3,4,5,50]}},
@@ -144,7 +144,7 @@ async fn configure(h:&std::sync::Arc<AppState>,args:Value)->Result<Value,String>
         } else {return Err("请先在应用中配置该规整模型".into());};
         repo.set_polish_selection(snap.revision,selected,model).await
     }else{
-        if args["qwen"].as_object().is_some_and(|q|q.len()>1 || q.contains_key("base_url") || q.contains_key("workspace_id") || q.contains_key("region")) {confirm(h,"允许客户端更改百炼连接或多项识别参数？").await?;}
+        if args["qwen"].as_object().is_some_and(|q|q.len()>1 || q.contains_key("base_url")) {confirm(h,"允许客户端更改百炼连接或多项识别参数？").await?;}
         let patch: crate::business::BusinessSettingsPatch = serde_json::from_value(args)
             .map_err(|_| "设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
         business::business_update_typed(h.clone(), None, patch, None)

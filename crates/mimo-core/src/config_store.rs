@@ -335,6 +335,7 @@ impl SettingsRepository {
         let mut state = load_repository(&path);
         if state.read_only_reason.is_none() {
             normalize_polish_config(&mut state.doc.config);
+            state.doc.business.qwen.normalize_legacy();
         }
         crate::log::set_enabled(state.doc.config.logging_enabled);
         Self {
@@ -958,9 +959,7 @@ fn business_typed_conflict(
         || typed_field_conflict(&current.output_dir, &base.output_dir, patch.output_dir.as_ref())
         || typed_field_conflict(&current.mcp_enabled, &base.mcp_enabled, patch.mcp_enabled.as_ref())
         || patch.qwen.as_ref().is_some_and(|patch| {
-            typed_field_conflict(&current.qwen.region, &base.qwen.region, patch.region.as_ref())
-                || typed_field_conflict(&current.qwen.workspace_id, &base.qwen.workspace_id, patch.workspace_id.as_ref())
-                || typed_field_conflict(&current.qwen.base_url, &base.qwen.base_url, patch.base_url.as_ref())
+            typed_field_conflict(&current.qwen.base_url, &base.qwen.base_url, patch.base_url.as_ref())
                 || typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
                 || typed_field_conflict(&current.qwen.keep_dialect, &base.qwen.keep_dialect, patch.keep_dialect.as_ref())
                 || typed_field_conflict(&current.qwen.language_hints, &base.qwen.language_hints, patch.language_hints.as_ref())
@@ -990,8 +989,6 @@ fn apply_business_typed_patch(
     if let Some(enabled) = patch.mcp_enabled { doc.business.mcp_enabled = enabled; }
     if let Some(qwen) = &patch.qwen {
         let options = &mut doc.business.qwen;
-        if let Some(value) = &qwen.region { options.region.clone_from(value); }
-        if let Some(value) = &qwen.workspace_id { options.workspace_id.clone_from(value); }
         if let Some(value) = &qwen.base_url { options.base_url.clone_from(value); }
         if let Some(value) = qwen.speaker_diarization_enabled { options.speaker_diarization_enabled = value; }
         if let Some(value) = qwen.keep_dialect { options.keep_dialect = value; }

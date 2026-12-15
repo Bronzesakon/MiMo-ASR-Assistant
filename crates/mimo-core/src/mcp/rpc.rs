@@ -168,7 +168,7 @@ impl Audit {
                 for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "output_dir", "polish"] {
                     if args.get(key).is_some() { self.fields.push(key); }
                 }
-                for key in ["region", "workspace_id", "base_url", "speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context", "sse"] {
+                for key in ["base_url", "speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context", "sse"] {
                     if args["qwen"].get(key).is_some() { self.fields.push(key); }
                 }
                 for key in ["provider", "model"] {

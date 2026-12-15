@@ -1,7 +1,7 @@
 //! “听稿”设置界面：配置草稿与持久化命令的独立 egui 实现。
 use crate::{components, design};
 use eframe::egui::{self, Align2, Color32, RichText, ScrollArea, TextEdit};
-use mimo_core::{self, AppState, BusinessSettingsPatch, BusinessSettingsSnapshot, QwenContext, QwenOptions, QwenOptionsPatch};
+use mimo_core::{self, AppState, BusinessSettingsPatch, BusinessSettingsSnapshot, QwenContext, QwenOptions, QwenOptionsPatch, QWEN_BASE_URL};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -119,8 +119,6 @@ pub struct Preferences {
     provider_keys: HashMap<String, bool>,
     key_inputs: HashMap<String, String>,
     key_visible: HashMap<String, bool>,
-    qwen_region: String,
-    qwen_workspace: String,
     qwen_base_url: String,
     qwen_speaker: bool,
     qwen_keep_dialect: bool,
@@ -193,7 +191,7 @@ impl Preferences {
             open:true, tab:Tab::Transcribe, revision:cfg.revision, theme_value:Some(cfg.config.theme.clone()), theme_draft:cfg.config.theme.clone(),
             asr_provider:cfg.config.asr_provider.clone(), base_asr_provider:cfg.config.asr_provider.clone(), asr_model:cfg.config.transcription_model.clone(), business_provider:business.provider.clone(), polish_provider:cfg.config.polish_provider.clone(), base_polish_provider:cfg.config.polish_provider.clone(), polish_model:cfg.config.polish_model.clone(), base_polish_model:cfg.config.polish_model.clone(),
             logging:cfg.config.logging_enabled, base_logging:cfg.config.logging_enabled, base_business, base_qwen, qwen_key_configured:business.qwen_configured, qwen_key_input:String::new(), key_provider_focus:None, provider_keys, key_inputs:HashMap::new(), key_visible:HashMap::new(),
-            qwen_region:q.region, qwen_workspace:q.workspace_id, qwen_base_url:q.base_url,
+            qwen_base_url:q.base_url,
             qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect, qwen_lang_hints:q.language_hints.join(", "),
             qwen_vocabulary:vocabulary, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context, qwen_sse:q.sse,
             mcp_enabled:business.mcp_enabled, workspace:business.workspace, output_dir:business.output_dir, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
@@ -333,8 +331,6 @@ impl Preferences {
         self.executable=view.executable.as_ref().map(|path|path.display().to_string()).unwrap_or_default();
         let old_qwen=self.base_qwen.clone();
         let draft_qwen=self.qwen_value();
-        if draft_qwen.region==old_qwen.region { self.qwen_region=view.qwen.region.clone(); }
-        if draft_qwen.workspace_id==old_qwen.workspace_id { self.qwen_workspace=view.qwen.workspace_id.clone(); }
         if draft_qwen.base_url==old_qwen.base_url { self.qwen_base_url=view.qwen.base_url.clone(); }
         if draft_qwen.speaker_diarization_enabled==old_qwen.speaker_diarization_enabled { self.qwen_speaker=view.qwen.speaker_diarization_enabled; }
         if draft_qwen.keep_dialect==old_qwen.keep_dialect { self.qwen_keep_dialect=view.qwen.keep_dialect; }
@@ -388,8 +384,6 @@ impl Preferences {
             let current=self.qwen_value();
             let base=&self.base_qwen;
             let qwen=QwenOptionsPatch {
-                region:(current.region!=base.region).then_some(current.region.clone()),
-                workspace_id:(current.workspace_id!=base.workspace_id).then_some(current.workspace_id.clone()),
                 base_url:(current.base_url!=base.base_url).then_some(current.base_url.clone()),
                 speaker_diarization_enabled:(current.speaker_diarization_enabled!=base.speaker_diarization_enabled).then_some(current.speaker_diarization_enabled),
                 keep_dialect:(current.keep_dialect!=base.keep_dialect).then_some(current.keep_dialect),
@@ -443,9 +437,10 @@ impl Preferences {
         let context=self.qwen_context.iter().map(|(user,assistant)|QwenContext{user:user.clone(),assistant:assistant.clone()}).collect();
         let language_hints=if self.qwen_speaker{Vec::new()}else{self.qwen_lang_hints.split(',').map(str::trim).filter(|value|!value.is_empty()).map(str::to_owned).collect()};
         QwenOptions {
-            region:self.qwen_region.clone(), workspace_id:self.qwen_workspace.clone(), base_url:self.qwen_base_url.clone(),
+            base_url:self.qwen_base_url.clone(),
             speaker_diarization_enabled:self.qwen_speaker, keep_dialect:self.qwen_keep_dialect&&!self.qwen_speaker,
             language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context, sse:self.qwen_sse,
+            ..QwenOptions::default()
         }
     }
 
@@ -460,6 +455,7 @@ impl Preferences {
     fn show_tab(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) { match self.tab { Tab::Transcribe=>self.transcribe_tab(ui,core), Tab::Polish=>self.polish_tab(ui,core), Tab::Prompts=>self.prompts_tab(ui,core), Tab::Mcp=>self.mcp_tab(ui,core), Tab::General=>self.general_tab(ui,core) } }
 
     fn transcribe_tab(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) {
+        let p = design::current_palette(ui);
         components::heading(ui,"语音转写");
         egui::ComboBox::from_id_salt("asr-engine").selected_text(if self.business_provider=="qwen"{"百炼 Flash"}else{"MiMo 服务商"}).show_ui(ui,|ui|{
             ui.selectable_value(&mut self.business_provider,"mimo".into(),"MiMo 服务商");
@@ -479,7 +475,7 @@ impl Preferences {
             ui.horizontal(|ui|{
                 ui.label(&id);
                 let configured=*self.provider_keys.get(&id).unwrap_or(&false);
-                components::status(ui,if configured{"已配置"}else{"未配置"},if configured{Color32::from_rgb(49,160,102)}else{Color32::GRAY});
+                components::status(ui,if configured{"已配置"}else{"未配置"},if configured{p.success}else{p.muted});
                 let visible=*self.key_visible.entry(id.clone()).or_default();
                 let edit=self.key_inputs.entry(id.clone()).or_default();
                 let response=ui.add(TextEdit::singleline(edit).id_salt(("provider-key",id.as_str())).password(!visible).desired_width(180.0));
@@ -492,19 +488,20 @@ impl Preferences {
         components::muted(ui,"已有密钥仅显示配置状态，不会回显或写入界面草稿。");
         components::heading(ui,"百炼通义千问 Flash");
         ui.horizontal(|ui|{
-            components::status(ui,if self.qwen_key_configured{"已配置"}else{"未配置"},if self.qwen_key_configured{Color32::from_rgb(49,160,102)}else{Color32::GRAY});
+            components::status(ui,if self.qwen_key_configured{"已配置"}else{"未配置"},if self.qwen_key_configured{p.success}else{p.muted});
             let response=ui.add(TextEdit::singleline(&mut self.qwen_key_input).id_salt("qwen-key-input").password(true).hint_text("输入新 API Key"));
             if self.key_provider_focus.as_deref()==Some("bailian") { response.request_focus(); response.scroll_to_me(Some(egui::Align::Center)); self.key_provider_focus=None; }
         });
         components::muted(ui,"已有密钥不会回显；输入新密钥后，点击底部“保存当前页”提交。");
-        egui::ComboBox::from_id_salt("qwen-region").selected_text(&self.qwen_region).show_ui(ui,|ui|{ui.selectable_value(&mut self.qwen_region,"cn-beijing".into(),"北京");ui.selectable_value(&mut self.qwen_region,"ap-southeast-1".into(),"新加坡");});
-        components::field(ui,"工作空间 ID",|ui|{ui.text_edit_singleline(&mut self.qwen_workspace);});
-        components::field(ui,"Workspace Base URL",|ui|{ui.text_edit_singleline(&mut self.qwen_base_url);});
+        components::field(ui,"Base URL（可选）",|ui|{
+            ui.add(TextEdit::singleline(&mut self.qwen_base_url).hint_text(QWEN_BASE_URL).desired_width(360.0));
+        });
+        components::muted(ui,"留空使用官方地址；API Key 决定所属业务空间，无需填写地域或工作空间 ID。");
         ui.checkbox(&mut self.qwen_speaker,"分离说话人");
         ui.add_enabled_ui(!self.qwen_speaker,|ui|{ui.checkbox(&mut self.qwen_keep_dialect,"保留方言");components::field(ui,"语种提示（逗号分隔）",|ui|{ui.text_edit_singleline(&mut self.qwen_lang_hints);});});
         ui.checkbox(&mut self.qwen_sse,"启用 SSE");
         components::field(ui,"热词表 ID",|ui|{ui.text_edit_singleline(&mut self.qwen_vocabulary_id);});
-        components::heading(ui,"热词（词语 / 权重 1–5 或 50）");
+        components::heading(ui,"热词（词语 / 权重 1-5 或 50）");
         for (word,weight) in &mut self.qwen_vocabulary { ui.horizontal(|ui|{ui.text_edit_singleline(word);ui.add(egui::TextEdit::singleline(weight).desired_width(48.0));}); }
         if ui.button("添加热词").clicked(){self.qwen_vocabulary.push((String::new(),"3".into()));}
         components::heading(ui,"上下文示例（最多 5 轮）");
@@ -515,9 +512,11 @@ impl Preferences {
     fn polish_tab(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) { components::heading(ui,"规整服务商"); egui::ComboBox::from_id_salt("polish-provider").selected_text(&self.polish_provider).show_ui(ui,|ui|{ for p in &self.providers { if !p.models.is_empty(){ui.selectable_value(&mut self.polish_provider,p.id.clone(),&p.name);} } }); let models=self.providers.iter().find(|p|p.id==self.polish_provider).map(|p|p.models.clone()).unwrap_or_default(); egui::ComboBox::from_id_salt("polish-model").selected_text(&self.polish_model).show_ui(ui,|ui|{for m in models{ui.selectable_value(&mut self.polish_model,m.clone(),m);}}); components::heading(ui,"自定义服务商"); self.custom_editor(ui,core); }
 
     fn custom_editor(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) {
+        let p = design::current_palette(ui);
         for provider in self.custom.clone() {
             ui.horizontal(|ui| {
-                ui.label(format!("{} · {}",provider.name,provider.id));
+                ui.label(RichText::new(&provider.name).strong());
+                ui.label(RichText::new(format!("({})", provider.id)).size(12.0).color(p.muted));
                 if ui.button("编辑").clicked() { self.custom_edit=provider.clone(); self.custom_models=provider.models.join("\n"); }
                 if components::danger(ui,"删除").clicked() {
                     let revision=self.revision; let id=provider.id.clone(); let state=core.clone();
@@ -532,11 +531,11 @@ impl Preferences {
         components::field(ui,"Workspace Base URL",|ui|{ui.text_edit_singleline(&mut self.custom_edit.base_url);});
         let response=ui.horizontal(|ui|{
             ui.allocate_ui_with_layout(egui::vec2(132.0,design::CONTROL),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.label("API Key");});
-            components::status(ui,if self.custom_edit.key_configured{"已配置"}else{"未配置"},if self.custom_edit.key_configured{Color32::from_rgb(49,160,102)}else{Color32::GRAY});
+            components::status(ui,if self.custom_edit.key_configured{"已配置"}else{"未配置"},if self.custom_edit.key_configured{p.success}else{p.muted});
             ui.add(TextEdit::singleline(&mut self.custom_edit.api_key).id_salt("custom-provider-key").password(!self.show_key).hint_text("保存或更新时必须输入新密钥"))
         }).inner;
         if focus { response.request_focus(); response.scroll_to_me(Some(egui::Align::Center)); self.key_provider_focus=None; }
-        components::field(ui,"模型（每行一个）",|ui|{ui.text_edit_multiline(&mut self.custom_models);});
+        components::field(ui,"模型（每行一个）",|ui|{ui.add_sized([ui.available_width(), 84.0],TextEdit::multiline(&mut self.custom_models));});
         ui.horizontal(|ui|{
             if ui.button("获取模型").clicked() {
                 let base=self.custom_edit.base_url.clone(); let key=Zeroizing::new(self.custom_edit.api_key.clone());
@@ -606,7 +605,7 @@ impl Preferences {
         let title_editable=!self.prompts.iter().any(|p|p.id==self.selected_prompt&&p.is_default);
         components::field(ui,"标题",|ui|{ui.add_enabled_ui(title_editable,|ui|ui.text_edit_singleline(&mut self.prompt_title));});
         ui.label("正文");
-        ui.add(TextEdit::multiline(&mut self.prompt_content).desired_rows(10));
+        ui.add_sized([ui.available_width(), 220.0], TextEdit::multiline(&mut self.prompt_content).desired_rows(10));
         if ui.add_enabled(!self.busy,egui::Button::new("保存提示词")).clicked(){self.save_prompt(core);}
         if ui.add_enabled(!self.busy,egui::Button::new("恢复默认正文")).clicked()
             && self.protect_prompt_draft() {
@@ -616,8 +615,21 @@ impl Preferences {
 
     fn mcp_tab(&mut self, ui:&mut egui::Ui, _core:&Arc<AppState>) { components::heading(ui,"MCP 工作区");ui.checkbox(&mut self.mcp_enabled,"启用 MCP");components::field(ui,"工作区",|ui|{ui.text_edit_singleline(&mut self.workspace);});components::field(ui,"输出目录",|ui|{ui.text_edit_singleline(&mut self.output_dir);});components::field(ui,"可执行文件",|ui|{ui.add_enabled(false,egui::TextEdit::singleline(&mut self.executable));});components::muted(ui,"MCP 可执行文件由应用托管，设置页仅允许复制查看；请只授权可信工作区。并发与 RPM 限制也会影响 MCP 请求。");components::field(ui,"并发",|ui|{ui.text_edit_singleline(&mut self.concurrency);});components::field(ui,"每分钟请求",|ui|{ui.text_edit_singleline(&mut self.rpm);});}
 
-    fn general_tab(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) {components::heading(ui,"外观");egui::ComboBox::from_id_salt("theme").selected_text(match self.theme_draft.as_str(){"dark"=>"深色","light"=>"浅色",_=>"跟随系统"}).show_ui(ui,|ui|{for (v,l) in [("system","跟随系统"),("light","浅色"),("dark","深色")]{if ui.selectable_value(&mut self.theme_draft,v.into(),l).changed(){self.theme_value=self.theme_value.clone();}}});if ui.button("保存主题").clicked(){self.save_theme(core);}let changed=ui.add_enabled_ui(!self.busy,|ui|ui.checkbox(&mut self.logging,"启用日志")).inner.changed();if changed{self.save_logging(core);}
-        if ui.button("打开日志目录").clicked(){let c=core.clone();let tx=self.tx.clone();let ctx=self.repaint_ctx.clone();tokio::spawn(async move{let r=tokio::task::spawn_blocking(move||mimo_core::fs::open_log_dir(c)).await.map_err(|_|"打开目录任务异常".into()).and_then(|x|x);send_repaint(&tx,Job::Message(r.map(|_|"已打开日志目录".into())),&ctx);});}components::muted(ui,"听稿将密钥保存在系统保护存储中；界面只展示是否已配置。");}
+    fn general_tab(&mut self, ui:&mut egui::Ui, core:&Arc<AppState>) {
+        components::heading(ui,"外观");
+        components::field(ui,"主题",|ui|{
+            egui::ComboBox::from_id_salt("theme").selected_text(match self.theme_draft.as_str(){"dark"=>"深色","light"=>"浅色",_=>"跟随系统"}).show_ui(ui,|ui|{
+                for (v,l) in [("system","跟随系统"),("light","浅色"),("dark","深色")]{
+                    if ui.selectable_value(&mut self.theme_draft,v.into(),l).changed(){self.theme_value=self.theme_value.clone();}
+                }
+            });
+        });
+        if components::secondary(ui,"保存主题").clicked(){self.save_theme(core);}
+        components::heading(ui,"日志");
+        let changed=ui.add_enabled_ui(!self.busy,|ui|ui.checkbox(&mut self.logging,"启用日志")).inner.changed();if changed{self.save_logging(core);}
+        if components::secondary(ui,"打开日志目录").clicked(){let c=core.clone();let tx=self.tx.clone();let ctx=self.repaint_ctx.clone();tokio::spawn(async move{let r=tokio::task::spawn_blocking(move||mimo_core::fs::open_log_dir(c)).await.map_err(|_|"打开目录任务异常".into()).and_then(|x|x);send_repaint(&tx,Job::Message(r.map(|_|"已打开日志目录".into())),&ctx);});}
+        components::muted(ui,"听稿将密钥保存在系统保护存储中；界面只展示是否已配置。");
+    }
 
     /// 绘制居中的阻塞式设置窗口；true 表示仍保持打开。
     pub fn show(&mut self, ctx:&egui::Context, core:&Arc<AppState>) -> bool {
@@ -626,28 +638,30 @@ impl Preferences {
         if !self.open{return false;}
         let screen=ctx.content_rect();egui::Area::new(egui::Id::unique("settings-modal-shield")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx,|ui|{let (r,_)=ui.allocate_exact_size(screen.size(),egui::Sense::click());ui.painter().rect_filled(r,0.0,Color32::from_black_alpha(80));});
         let mut open = true;
-        egui::Window::new(RichText::new("听稿 · 设置").strong().size(18.0))
+        egui::Window::new(RichText::new("设置").strong().size(18.0))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([design::SETTINGS_WIDTH, screen.height().min(700.0)])
-            .min_width(470.0)
-            .max_width(design::SETTINGS_WIDTH)
+            .default_size([design::SETTINGS_WIDTH, screen.height().min(720.0)])
+            .min_width(520.0)
+            .max_width(760.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for tab in [Tab::Transcribe, Tab::Polish, Tab::Prompts, Tab::Mcp, Tab::General] {
-                        if ui.selectable_label(self.tab == tab, tab.label()).clicked() {
+                        if components::tab(ui, self.tab == tab, tab.label()).clicked() {
                             self.tab = tab;
                         }
                     }
                 });
+                ui.add_space(2.0);
                 ui.separator();
+                let p = design::current_palette(ui);
                 if let Some(error) = &self.error {
-                    ui.colored_label(Color32::from_rgb(210, 70, 70), error);
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 if let Some(notice) = &self.notice {
-                    ui.colored_label(Color32::from_rgb(65, 145, 95), notice);
+                    ui.colored_label(p.success, notice);
                 }
                 let can_edit = !self.busy;
                 ScrollArea::vertical()
@@ -705,13 +719,13 @@ impl Preferences {
                 ui.label("关闭前要如何处理当前修改？");
                 let mut action = None;
                 ui.horizontal(|ui| {
-                    if ui.button("保存并关闭").clicked() {
+                    if components::secondary(ui, "保存并关闭").clicked() {
                         action = Some(1);
                     }
-                    if ui.button("放弃修改").clicked() {
+                    if components::secondary(ui, "放弃修改").clicked() {
                         action = Some(2);
                     }
-                    if ui.button("继续编辑").clicked() {
+                    if components::primary(ui, "继续编辑").clicked() {
                         action = Some(3);
                     }
                 });
@@ -788,7 +802,7 @@ mod tests {
                 },
                 base_qwen:QwenOptions::default(),qwen_key_configured:false,qwen_key_input:String::new(),
                 key_provider_focus:None,provider_keys:HashMap::new(),key_inputs:HashMap::new(),key_visible:HashMap::new(),
-                qwen_region:"cn-beijing".into(),qwen_workspace:String::new(),qwen_base_url:String::new(),qwen_speaker:false,
+                qwen_base_url:String::new(),qwen_speaker:false,
                 qwen_keep_dialect:false,qwen_lang_hints:String::new(),qwen_vocabulary:vec![],qwen_vocabulary_id:String::new(),
                 qwen_context:vec![],qwen_sse:true,mcp_enabled:false,workspace:String::new(),output_dir:String::new(),
                 executable:String::new(),concurrency:"1".into(),rpm:"60".into(),prompts:vec![],selected_prompt:String::new(),

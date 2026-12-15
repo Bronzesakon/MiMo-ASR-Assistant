@@ -17,6 +17,9 @@ pub const LANGUAGES: &[&str] = &[
     "dv", "as", "kmr", "tig", "fy", "ba", "be", "tt", "ia", "mhr", "tok",
 ];
 const MODEL: &str = "qwen-audio-3.1-asr-flash";
+const ORIGIN: &str = "https://maas.qianwenaiapi.com";
+pub const BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
+const COMPATIBLE_BASE_URL: &str = "https://maas.qianwenaiapi.com/compatible-mode/v1";
 const PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 pub(crate) const MAX_SECONDS: u32 = 300;
 pub(crate) const OVERLAP: u32 = 1;
@@ -34,7 +37,12 @@ pub struct Context {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct Options {
+    // 旧版 Rust 设置文件可能含这两个字段；保留用于反序列化和忽略，不再参与地址解析。
+    #[serde(skip_serializing)]
+    #[doc(hidden)]
     pub region: String,
+    #[serde(skip_serializing)]
+    #[doc(hidden)]
     pub workspace_id: String,
     pub base_url: String,
     pub speaker_diarization_enabled: bool,
@@ -49,39 +57,60 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            region: "cn-beijing".into(), workspace_id: String::new(), base_url: String::new(),
+            region: String::new(), workspace_id: String::new(), base_url: String::new(),
             speaker_diarization_enabled: false, keep_dialect: false, language_hints: vec![],
             vocabulary: BTreeMap::new(), vocabulary_id: String::new(), context: vec![], sse: true,
         }
     }
 }
 
+fn is_legacy_official_base_url(value: &str) -> bool {
+    let raw = value.trim().trim_end_matches('/');
+    let Some(rest) = raw.strip_prefix("https://") else { return false };
+    let split = rest.find('/').unwrap_or(rest.len());
+    let (host, path) = rest.split_at(split);
+    let Some((workspace, region_host)) = host.split_once('.') else { return false };
+    if workspace.is_empty() || workspace.contains('.') { return false; }
+    if !matches!(region_host, "cn-beijing.maas.aliyuncs.com" | "ap-southeast-1.maas.aliyuncs.com") { return false; }
+    matches!(path, "" | "/api/v1" | PATH)
+}
+
 impl Options {
-    pub(crate) fn endpoint(&self) -> Result<Option<String>, String> {
-        if !matches!(self.region.as_str(), "cn-beijing" | "ap-southeast-1") {
-            return Err("Flash 仅支持北京或新加坡地域".into());
+    /// 旧版设置里的地域/工作空间不再进入地址；旧官方地址归一为空，改用当前官方 Base URL。
+    pub(crate) fn normalize_legacy(&mut self) {
+        self.region.clear();
+        self.workspace_id.clear();
+        if is_legacy_official_base_url(&self.base_url) {
+            self.base_url.clear();
         }
-        let suffix = format!(".{}.maas.aliyuncs.com", self.region);
-        let mut workspace = self.workspace_id.as_str();
-        if !self.base_url.is_empty() {
-            let err = "Flash 地址须为与地域、工作空间匹配的官方 HTTPS 地址";
-            let raw = self.base_url.trim_end_matches('/');
-            let host = raw.strip_prefix("https://").ok_or(err)?;
-            let host = host.strip_suffix(PATH).or_else(||host.strip_suffix("/api/v1")).unwrap_or(host);
-            let id = host.strip_suffix(&suffix).ok_or(err)?;
-            if id.is_empty() || (!workspace.is_empty() && workspace != id) { return Err(err.into()); }
-            workspace = id;
+    }
+
+    fn validate_base_url(&self) -> Result<(), String> {
+        let err = "Flash 地址须为官方 HTTPS 地址 https://maas.qianwenaiapi.com/api/v1";
+        let raw = self.base_url.trim().trim_end_matches('/');
+        if raw.is_empty() {
+            return Ok(());
         }
-        if workspace.is_empty() { return Ok(None); }
-        if workspace.len() > 63 || workspace.starts_with('-') || workspace.ends_with('-')
-            || !workspace.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-            return Err("Flash 工作空间 ID 格式错误".into());
+        let rest = raw.strip_prefix(ORIGIN).ok_or(err)?;
+        if rest.is_empty() || rest == "/api/v1" || rest == PATH {
+            Ok(())
+        } else {
+            Err(err.into())
         }
-        Ok(Some(format!("https://{workspace}{suffix}{PATH}")))
+    }
+
+    pub(crate) fn endpoint(&self) -> Result<String, String> {
+        self.validate_base_url()?;
+        Ok(format!("{ORIGIN}{PATH}"))
+    }
+
+    pub(crate) fn chat_base_url(&self) -> Result<String, String> {
+        self.validate_base_url()?;
+        Ok(COMPATIBLE_BASE_URL.into())
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.endpoint()?;
+        self.validate_base_url()?;
         if self.speaker_diarization_enabled && (self.keep_dialect || !self.language_hints.is_empty()) {
             return Err("分离说话人时不能设置保留方言或语种提示".into());
         }
@@ -154,7 +183,7 @@ pub(crate) struct Session {
 impl Session {
     pub fn new(options: Options, key: crate::config_store::SecretString) -> Result<Self,String> {
         options.validate()?;
-        let url = options.endpoint()?.ok_or("请填写 Flash 工作空间 ID 或官方地址")?;
+        let url = options.endpoint()?;
         if key.expose().is_empty() || !key.expose().bytes().all(|c| c.is_ascii_graphic()) { return Err("请配置有效的 Flash API Key".into()); }
         let result = FlashResult { model: MODEL, parameters:options.parameters(), duration_ms:0, usage:Usage::default(), text:String::new(), chunks:vec![] };
         Ok(Self { options, url, key, result })
@@ -179,7 +208,7 @@ impl Session {
         let raw = self.url.clone();
         let ep = tokio::task::spawn_blocking(move || endpoint::validate_endpoint(&raw, endpoint::EndpointPolicy::DEFAULT)).await
             .map_err(|_|ApiError::Http("Flash 域名解析失败".into()))?
-            .map_err(|_|ApiError::Http("Flash 地址不可用，请检查网络和工作空间".into()))?;
+            .map_err(|_|ApiError::Http("Flash 地址不可用，请检查网络和 API 配置".into()))?;
         let mut request = api::http_client().post(ep.url().clone()).bearer_auth(self.key.expose()).json(body);
         if self.options.sse { request = request.header("X-DashScope-SSE", "enable"); }
         let response = request.send().await.map_err(|_|ApiError::Http("Flash 连接失败，请检查网络".into()))?;

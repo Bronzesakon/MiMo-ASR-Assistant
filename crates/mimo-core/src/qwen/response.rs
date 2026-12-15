@@ -77,8 +77,8 @@ fn failure(status:u16, code:&str, retry_after:Option<u64>) -> ApiError {
         else {400};
     let message = match status {
         400 => "Flash 参数或音频无效，请检查配置和格式",
-        401 => "Flash 鉴权失败，请检查 API Key 和地域",
-        403 => "Flash 无权限，请检查工作空间和模型授权",
+        401 => "Flash 鉴权失败，请检查 API Key",
+        403 => "Flash 无权限，请检查 API Key 所属业务空间和模型授权",
         408 => "Flash 请求超时",
         413 => "Flash 请求体过大，请缩短分片",
         429 => "Flash 请求频率超限，请稍后重试或检查额度",
@@ -304,7 +304,7 @@ mod tests {
     }
     #[test]
     fn sync_preserves_history_text_and_offsets_overlap_once() {
-        let options=Options{workspace_id:"ws-x".into(),..Options::default()};
+        let options=Options::default();
         let mut r=Session::new(options,crate::config_store::SecretString::new("key".into())).unwrap().result;
         let first=Slice{index:1,start_ms:0,end_ms:5000,data_url:String::new()};
         let next=Slice{index:2,start_ms:4000,end_ms:9000,data_url:String::new()};

@@ -24,12 +24,10 @@ fn bailian_config(settings: crate::business::Settings) -> Result<api::ApiConfig,
     if settings.qwen_key.expose().trim().is_empty() {
         return Err("请先配置百炼 API Key".into());
     }
-    // 只复用已按业务空间、地域和官方域名校验并重建的地址，不拼接用户输入。
-    let endpoint = settings.qwen.endpoint()?.ok_or("请先配置百炼业务空间")?;
-    let mut url = url::Url::parse(&endpoint).map_err(|_| "百炼业务空间地址无效")?;
-    url.set_path("/compatible-mode/v1");
+    // 只使用按官方域名校验后重建的兼容接口地址，不拼接用户输入。
+    let base_url = settings.qwen.chat_base_url()?;
     Ok(api::ApiConfig {
-        base_url: url.into(),
+        base_url,
         api_key: settings.qwen_key,
         model: BAILIAN_QWEN.to_string(),
         language: None,
@@ -209,20 +207,21 @@ mod tests {
     }
 
     #[test]
-    fn bailian_uses_only_official_workspace_and_business_key() {
-        let mut settings = Settings::default();
-        settings.qwen.workspace_id = "ws-test".into();
+    fn bailian_uses_only_official_endpoint_and_business_key() {
+        let settings = Settings::default();
         assert!(bailian_config(settings).is_err());
-        let mut settings = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
-        settings.qwen.region = "ap-southeast-1".into();
-        settings.qwen.base_url = "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1".into();
+        let settings = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
         let cfg = bailian_config(settings).unwrap();
         assert_eq!(cfg.model, "qwen3.8-flash");
         assert_eq!(cfg.api_key.expose(), "test-key");
-        assert_eq!(cfg.base_url, "https://ws-test.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
+        assert_eq!(cfg.base_url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
+
+        let mut settings = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
+        settings.qwen.base_url = "https://maas.qianwenaiapi.com/api/v1".into();
+        assert_eq!(bailian_config(settings).unwrap().base_url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
 
         let mut invalid = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
-        invalid.qwen.base_url = "https://ws.cn-beijing.maas.aliyuncs.com.example.org".into();
+        invalid.qwen.base_url = "https://maas.qianwenaiapi.com.example.org/api/v1".into();
         let error = bailian_config(invalid).unwrap_err();
         assert!(!error.contains("test-key") && !error.contains("example.org"));
     }

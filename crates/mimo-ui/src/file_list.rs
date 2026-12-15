@@ -45,15 +45,19 @@ pub fn duration(ms: u64) -> String {
 impl FileList {
     pub fn show(&mut self, ui: &mut egui::Ui, files: &[TaskSummary], selected: &str) -> Vec<Action> {
         let mut actions = Vec::new();
+        let palette = design::current_palette(ui);
         ui.horizontal(|ui| {
-            ui.strong("文件");
-            components::muted(ui, &files.len().to_string());
+            ui.label(RichText::new("文件").strong().size(14.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(files.len().to_string()).size(12.0).color(palette.muted));
+            });
         });
+        ui.add_space(2.0);
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("搜索文件").desired_width(f32::INFINITY));
+        ui.add_space(4.0);
         let query = self.search.trim().to_lowercase();
         let visible: Vec<_> = files.iter().filter(|f| matches_query(f, &query)).collect();
-        let height = (ui.available_height() - 68.0).max(36.0);
-        let palette = design::palette(ui.ctx(), design::Theme::System);
+        let height = (ui.available_height() - 82.0).max(36.0);
         egui::ScrollArea::vertical().id_salt("file-list").max_height(height).auto_shrink([false, false])
             .show_rows(ui, 68.0, visible.len(), |ui, range| {
                 for index in range {
@@ -62,33 +66,39 @@ impl FileList {
                     let name = file.name.as_deref().or(file.filename.as_deref()).unwrap_or("未命名");
                     let status = file.status.unwrap_or(TaskStatus::Waiting);
                     ui.push_id(id, |ui| {
-                        let mut row = egui::Button::selectable(id == selected, "").min_size(egui::vec2(ui.available_width(), 66.0));
-                        if id == selected { row = row.fill(palette.panel_alt); }
+                        let is_selected = id == selected;
+                        let mut row = egui::Button::selectable(is_selected, "")
+                            .min_size(egui::vec2(ui.available_width(), 66.0))
+                            .corner_radius(egui::CornerRadius::same(8));
+                        if is_selected { row = row.fill(palette.accent_soft); }
                         let response = ui.add(row);
-                        let content = response.rect.shrink2(egui::vec2(10.0, 7.0));
+                        if is_selected {
+                            let indicator = egui::Rect::from_min_size(
+                                response.rect.min + egui::vec2(0.0, 10.0),
+                                egui::vec2(3.0, (response.rect.height() - 20.0).max(0.0)),
+                            );
+                            ui.painter().rect_filled(indicator, egui::CornerRadius::same(2), palette.accent);
+                        }
+                        let content = response.rect.shrink2(egui::vec2(12.0, 7.0));
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
-                        child.spacing_mut().item_spacing.y = 3.0;
+                        child.spacing_mut().item_spacing.y = 4.0;
                         child.add(egui::Label::new(RichText::new(name).strong()).truncate());
                         child.horizontal(|ui| {
-                            let color = match status {
-                                TaskStatus::Completed => palette.success,
-                                TaskStatus::Failed => palette.danger,
-                                TaskStatus::Paused | TaskStatus::Pausing => palette.warning,
-                                status if active(status) => palette.accent,
-                                _ => palette.muted,
-                            };
+                            let color = components::task_status_color(&palette, status);
                             ui.label(RichText::new(label(status)).small().color(color));
-                            if status == TaskStatus::Transcribing {
-                                ui.label(RichText::new(format!("{}%", file.progress.unwrap_or(0))).small().color(palette.muted));
-                            } else if file.duration_ms > 0 {
-                                ui.label(RichText::new(duration(file.duration_ms)).small().color(palette.muted));
-                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if status == TaskStatus::Transcribing {
+                                    ui.label(RichText::new(format!("{}%", file.progress.unwrap_or(0))).small().color(palette.muted));
+                                } else if file.duration_ms > 0 {
+                                    ui.label(RichText::new(duration(file.duration_ms)).small().color(palette.muted));
+                                }
+                            });
                         });
                         if active(status) {
                             let progress = file.progress.unwrap_or(0).clamp(0, 100) as f32 / 100.0;
-                            child.add(egui::ProgressBar::new(progress).desired_height(2.0).animate(false));
+                            child.add(egui::ProgressBar::new(progress).desired_height(3.0).animate(false).fill(palette.accent));
                         }
-                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, id == selected, format!("{} {}", name, label(status))));
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, is_selected, format!("{} {}", name, label(status))));
                         if response.clicked() { actions.push(Action::Select(id.into())); }
                         response.context_menu(|ui| {
                             if ui.button("查看文件").clicked() { actions.push(Action::Select(id.into())); ui.close(); }
@@ -101,7 +111,11 @@ impl FileList {
                     });
                 }
             });
-        if visible.is_empty() && !query.is_empty() { components::muted(ui, "没有匹配的文件"); }
+        if files.is_empty() && query.is_empty() {
+            components::muted(ui, "还没有文件，导入后开始整理");
+        } else if visible.is_empty() && !query.is_empty() {
+            components::muted(ui, "没有匹配的文件");
+        }
         if components::drop_zone(ui).clicked() { actions.push(Action::Import); }
         actions
     }
