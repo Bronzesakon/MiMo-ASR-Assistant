@@ -213,7 +213,7 @@ jobs:
           if ($env:ChocolateyInstall) { $candidates += Join-Path $env:ChocolateyInstall 'lib\nsis\tools\makensis.exe' }
           $makensis = if ($command) { $command.Source } else { $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1 }
           if (-not $makensis) { throw 'NSIS 3.13.0 makensis.exe was not found after installation' }
-          & $makensis "/DAPP_VERSION=$version" "/DOUT_FILE=$setupPath" 'setup.nsi'
+          & $makensis /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" "/DOUT_FILE=$setupPath" 'setup.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path $setupPath) -or (Get-Item $setupPath).Length -lt 1MB) { throw 'setup.exe is missing or truncated' }
           "PACKAGE_ASSET_NAME=$setupName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
