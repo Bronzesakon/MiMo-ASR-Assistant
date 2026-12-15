@@ -21,6 +21,15 @@ pub enum TaskOperation {
     Polish,
 }
 
+impl TaskOperation {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Transcription => "transcription",
+            Self::Polish => "polish",
+        }
+    }
+}
+
 /// 转写错误事件载荷（P2-04：与规整错误分离）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
