@@ -1,6 +1,6 @@
 use crate::{components, markdown::MarkdownView};
 use eframe::egui::{self, RichText};
-use mimo_core::{FlashUsage, PolishStage, TaskDetail, TaskSource, TaskStatus, TaskSummary};
+use mimo_core::{TaskDetail, TaskStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskAction { Pause, Resume, Retry, Cancel }
@@ -316,6 +316,7 @@ fn timeline(ui: &mut egui::Ui, file: &str, record: &TaskDetail) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimo_core::{FlashUsage, PolishStage, TaskSource, TaskSummary};
 
     #[test]
     fn status_operation_matrix() {

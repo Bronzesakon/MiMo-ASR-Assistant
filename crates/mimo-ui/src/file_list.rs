@@ -1,6 +1,6 @@
 use crate::{components, design};
 use eframe::egui::{self, RichText};
-use mimo_core::{TaskSource, TaskStatus, TaskSummary};
+use mimo_core::{TaskStatus, TaskSummary};
 
 #[derive(Default)]
 pub struct FileList {
@@ -114,6 +114,7 @@ fn matches_query(file: &TaskSummary, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimo_core::TaskSource;
 
     fn summary(name: &str) -> TaskSummary {
         TaskSummary {

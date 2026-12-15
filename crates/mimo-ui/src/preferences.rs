@@ -184,7 +184,7 @@ impl Preferences {
         let base_business=business.clone();
         let vocabulary=q.vocabulary.iter().map(|(word,weight)|(word.clone(),weight.to_string())).collect();
         let context=q.context.iter().map(|round|(round.user.clone(),round.assistant.clone())).collect();
-        let rows=prompts.prompts.iter().cloned().map(Into::into).collect::<Vec<_>>();
+        let rows=prompts.prompts.iter().cloned().map(PromptRow::from).collect::<Vec<_>>();
         let selected=prompts.selected_prompt_id.clone();
         let selected_row=rows.iter().find(|x|x.id==selected).or_else(||rows.first());
         let (prompt_title,prompt_content)=selected_row.map(|x|(x.title.clone(),x.content.clone())).unwrap_or_default();

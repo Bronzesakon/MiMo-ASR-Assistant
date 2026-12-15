@@ -40,11 +40,6 @@ impl TaskStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskOperation { Transcription, Polish }
-impl TaskOperation {
-    pub(super) fn as_str(self) -> &'static str {
-        match self { Self::Transcription => "transcription", Self::Polish => "polish" }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,7 +177,7 @@ impl TaskRecord {
         if polish { self.polish_stage = Some(PolishStage::Failed); }
         self.error = Some(if polish { "规整失败" } else { "转写失败" }.into());
     }
-    pub fn finish(&mut self, mail: super::events::Mail) {
+    pub(super) fn finish(&mut self, mail: super::events::Mail) {
         use super::events::TerminalEvent;
         self.stage = None;
         match mail.terminal {
@@ -197,12 +192,36 @@ impl TaskRecord {
                     self.flash = Some(flash);
                 } else if let Some(text) = mail.text { self.transcription = Some(text); }
             }
-            Some(TerminalEvent::Paused) => self.status = Some(TaskStatus::Paused),
+            Some(TerminalEvent::Paused(checkpoint)) if checkpoint.is_valid() => {
+                self.status = Some(TaskStatus::Paused);
+                self.progress = Some(
+                    100 * u64::from(checkpoint.last_completed)
+                        / u64::from(checkpoint.total_slices).max(1),
+                );
+            }
+            Some(TerminalEvent::Paused(_)) => self.fail(false),
+            Some(TerminalEvent::Failed(Some(crate::state::TaskFailurePayload::Transcription(error)))) => {
+                self.fail(false);
+                let detail = if error.checkpoint_valid {
+                    "断点有效"
+                } else if error.retryable {
+                    "可重试"
+                } else {
+                    "不可重试"
+                };
+                self.error = Some(format!("转写失败（{detail}）"));
+            }
+            Some(TerminalEvent::Failed(Some(crate::state::TaskFailurePayload::Polish(error)))) => {
+                self.fail(true);
+                if error.retryable {
+                    self.error = Some("规整失败（可重试）".into());
+                }
+            }
+            Some(TerminalEvent::Failed(None)) | None => self.fail(mail.polish),
             Some(TerminalEvent::Cancelled) => {
                 if mail.polish { self.status = Some(TaskStatus::Completed); self.polish_stage = Some(PolishStage::Idle); }
                 else { self.status = Some(TaskStatus::Cancelled); }
             }
-            _ => self.fail(mail.polish),
         }
         self.transcription_word_count = Some(count(self.transcription.as_deref().unwrap_or_default()) as u64);
         self.polished_word_count = Some(count(self.polished.as_deref().unwrap_or_default()) as u64);

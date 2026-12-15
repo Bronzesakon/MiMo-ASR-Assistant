@@ -1,13 +1,19 @@
 use super::records::{FlashSnapshot, TaskStage};
 use crate::state::{
-    TaskEvent, TaskEventPayload, TaskOperation as EventOperation,
+    PauseCheckpoint, TaskEvent, TaskEventPayload, TaskFailurePayload,
+    TaskOperation as EventOperation,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TerminalEvent { Completed, Failed, Cancelled, Paused }
+#[derive(Clone, Debug)]
+pub(super) enum TerminalEvent {
+    Completed,
+    Failed(Option<TaskFailurePayload>),
+    Cancelled,
+    Paused(PauseCheckpoint),
+}
 
 #[derive(Default)]
 pub(super) struct Mail {
@@ -40,10 +46,13 @@ impl Mail {
                 self.terminal = Some(TerminalEvent::Completed);
                 self.text = text.clone();
             }
-            TaskEventPayload::Failed(_) => self.terminal = Some(TerminalEvent::Failed),
+            TaskEventPayload::Failed(failure) => {
+                self.terminal = Some(TerminalEvent::Failed(Some(failure.clone())));
+            }
             TaskEventPayload::Cancelled => self.terminal = Some(TerminalEvent::Cancelled),
-            TaskEventPayload::Paused(_) => self.terminal = Some(TerminalEvent::Paused),
-            TaskEventPayload::Started => (),
+            TaskEventPayload::Paused(checkpoint) => {
+                self.terminal = Some(TerminalEvent::Paused(checkpoint.clone()));
+            }
         }
         self.generation = event.generation;
         self.sequence = event.sequence;

@@ -160,7 +160,13 @@ impl Queue {
                 let _ = app.mail(&id, |mail| {
                     if mail.run != run { return false; }
                     mail.done = true;
-                    if mail.terminal.is_none() { mail.terminal = Some(if ok { events::TerminalEvent::Cancelled } else { events::TerminalEvent::Failed }); }
+                    if mail.terminal.is_none() {
+                        mail.terminal = Some(if ok {
+                            events::TerminalEvent::Cancelled
+                        } else {
+                            events::TerminalEvent::Failed(None)
+                        });
+                    }
                     true
                 });
             });
@@ -191,7 +197,7 @@ impl Queue {
                 slots.remove(&id).unwrap()
             };
             dirty = true;
-            let export = !terminal.polish && terminal.terminal == Some(events::TerminalEvent::Completed);
+            let export = !terminal.polish && matches!(&terminal.terminal, Some(events::TerminalEvent::Completed));
             file.finish(terminal);
             if export && file.source == TaskSource::Mcp {
                 let detail = file.detail();

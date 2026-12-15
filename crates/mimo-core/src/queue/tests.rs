@@ -66,8 +66,8 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
     event.payload = crate::state::TaskEventPayload::Failed(
         crate::state::TaskFailurePayload::Transcription(
             crate::state::TranscriptionErrorPayload {
-                error: String::new(),
-                retryable: false,
+                error: "服务端原始错误不得写入任务记录".into(),
+                retryable: true,
                 checkpoint_valid: false,
             },
         ),
@@ -78,6 +78,91 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
     file.finish(m);
     assert_eq!(file.current_status(), TaskStatus::Completed);
     assert_eq!(file.transcription.as_deref(), Some("完整原文"));
+
+    let mut failed_mail = Mail { run: "failed".into(), ..Default::default() };
+    let failure = crate::state::TaskEvent::new(
+        "b",
+        crate::state::TaskOperation::Transcription,
+        "failed",
+        2,
+        1,
+        crate::state::TaskEventPayload::Failed(
+            crate::state::TaskFailurePayload::Transcription(
+                crate::state::TranscriptionErrorPayload {
+                    error: "服务端原始错误不得写入任务记录".into(),
+                    retryable: true,
+                    checkpoint_valid: false,
+                },
+            ),
+        ),
+    );
+    assert!(failed_mail.accept_event(&failure));
+    let mut failed = TaskRecord::admitted("b".into(), TaskSource::Manual, "b.wav".into(), "C:/b.wav".into(), 0, 0.0, None);
+    failed.finish(failed_mail);
+    assert_eq!(failed.current_status(), TaskStatus::Failed);
+    assert_eq!(failed.error.as_deref(), Some("转写失败（可重试）"));
+
+    let mut paused_mail = Mail { run: "paused".into(), ..Default::default() };
+    let paused = crate::state::TaskEvent::new(
+        "c",
+        crate::state::TaskOperation::Transcription,
+        "paused",
+        3,
+        1,
+        crate::state::TaskEventPayload::Paused(crate::state::PauseCheckpoint {
+            last_completed: 2,
+            total_slices: 4,
+        }),
+    );
+    assert!(paused_mail.accept_event(&paused));
+    let mut paused = TaskRecord::admitted("c".into(), TaskSource::Manual, "c.wav".into(), "C:/c.wav".into(), 0, 0.0, None);
+    paused.finish(paused_mail);
+    assert_eq!(paused.current_status(), TaskStatus::Paused);
+    assert_eq!(paused.progress, Some(50));
+}
+
+#[test]
+fn invalid_pause_checkpoint_does_not_mark_task_paused() {
+    let mut mail = Mail { run: "paused".into(), ..Default::default() };
+    let event = crate::state::TaskEvent::new(
+        "a",
+        crate::state::TaskOperation::Transcription,
+        "paused",
+        1,
+        1,
+        crate::state::TaskEventPayload::Paused(crate::state::PauseCheckpoint {
+            last_completed: 5,
+            total_slices: 4,
+        }),
+    );
+    assert!(mail.accept_event(&event));
+    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None);
+    file.finish(mail);
+    assert_eq!(file.current_status(), TaskStatus::Failed);
+}
+
+#[test]
+fn polish_failure_keeps_retry_state_without_provider_error_text() {
+    let mut mail = Mail { run: "polish".into(), polish: true, ..Default::default() };
+    let event = crate::state::TaskEvent::new(
+        "a",
+        crate::state::TaskOperation::Polish,
+        "polish",
+        1,
+        1,
+        crate::state::TaskEventPayload::Failed(
+            crate::state::TaskFailurePayload::Polish(crate::state::PolishErrorPayload {
+                error: "provider response echo".into(),
+                retryable: true,
+            }),
+        ),
+    );
+    assert!(mail.accept_event(&event));
+    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None);
+    file.finish(mail);
+    assert_eq!(file.current_status(), TaskStatus::Completed);
+    assert_eq!(file.polish_stage, Some(PolishStage::Failed));
+    assert_eq!(file.error.as_deref(), Some("规整失败（可重试）"));
 }
 
 #[test]

@@ -329,9 +329,6 @@ pub struct SettingsRepository {
     path: PathBuf,
 }
 
-/// 兼容旧类型名；它与 SettingsRepository 是同一类型、同一实例。
-pub type ConfigRepository = SettingsRepository;
-
 impl SettingsRepository {
     pub fn init(handle: &Paths) -> Self {
         let path = cfg::config_path(handle);
@@ -494,15 +491,6 @@ impl SettingsRepository {
             candidate.config.logging_enabled = enabled;
             Ok(())
         }, snapshot_state)
-    }
-
-    /// 同一事务更新业务设置与 qwen 凭据；base 用于草稿字段冲突检查。
-    pub(crate) fn update_business(
-        &self,
-        base: Option<Value>,
-        patch: Value,
-    ) -> Result<BusinessSettingsSnapshot, String> {
-        self.update_business_with_key(base, patch, None)
     }
 
     pub(crate) fn update_business_with_key(

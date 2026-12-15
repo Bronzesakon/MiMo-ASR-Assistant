@@ -2,7 +2,7 @@
 //! load_config、操作型配置命令（P3-02）、get_providers、detect_provider、
 //! fetch_custom_models、get_default_prompt。
 //!
-//! P3：配置持久化统一经由单实例 `ConfigRepository`（config_store.rs），
+//! P3：配置持久化统一经由单实例 `SettingsRepository`（config_store.rs），
 //! 所有写操作均为带 expectedRevision 的操作型命令，返回完整的 `ConfigSnapshot`；
 //! revision 不匹配返回 REVISION_CONFLICT 与最新 revision。
 

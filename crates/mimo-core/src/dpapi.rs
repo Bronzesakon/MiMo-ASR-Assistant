@@ -11,8 +11,6 @@
 //! - 成功返回后检查输出指针非空，所有成功分支恰好 `LocalFree` 一次；
 //! - 任何路径不记录加密前/解密后的 Key 明文。
 
-use zeroize::{Zeroize, Zeroizing};
-
 /// 用 Windows DPAPI 加密字节数据
 pub fn encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "windows")]
@@ -37,33 +35,6 @@ pub fn decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
         let _ = data;
         Err(UNSUPPORTED_MSG.to_string())
     }
-}
-
-/// 加密字符串 → Base64
-pub fn encrypt_string(plaintext: &str) -> Result<String, String> {
-    if plaintext.is_empty() {
-        return Ok(String::new());
-    }
-    let encrypted = encrypt(plaintext.as_bytes())?;
-    Ok(crate::base64::base64_encode(&encrypted))
-}
-
-/// Base64 → 解密字符串
-pub fn decrypt_string(encoded: &str) -> Result<Zeroizing<String>, String> {
-    if encoded.is_empty() {
-        return Ok(Zeroizing::new(String::new()));
-    }
-    let encrypted = crate::base64::base64_decode(encoded)?;
-    let mut decrypted = Zeroizing::new(decrypt(&encrypted)?);
-    let plaintext = match String::from_utf8(std::mem::take(&mut *decrypted)) {
-        Ok(plaintext) => plaintext,
-        Err(error) => {
-            let mut bytes = error.into_bytes();
-            bytes.zeroize();
-            return Err("UTF-8 decode error".to_string());
-        }
-    };
-    Ok(Zeroizing::new(plaintext))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -224,33 +195,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_roundtrip() {
-        let original = "sk-test-api-key-12345";
-        let encrypted = encrypt_string(original).unwrap();
-        assert_ne!(encrypted, original, "密文不得等于明文");
-        let decrypted = decrypt_string(&encrypted).unwrap();
-        assert_eq!(decrypted.as_str(), original);
-    }
-
-    #[test]
-    fn test_empty_string() {
-        assert_eq!(encrypt_string("").unwrap(), "");
-        assert_eq!(decrypt_string("").unwrap().as_str(), "");
-    }
-
-    #[test]
-    fn test_invalid_base64_rejected() {
-        // 非法 Base64 持久化串必须在解码阶段报错，不得触达 DPAPI
-        let err = decrypt_string("!!!not-valid-base64!!!").unwrap_err();
-        assert!(!err.contains("sk-"), "错误信息不得泄露密钥内容");
-    }
-
-    #[test]
     fn test_corrupted_dpapi_blob_rejected() {
-        // 合法 Base64 但并非有效 DPAPI blob（随机字节）→ CryptUnprotectData 失败
-        let garbage =
-            crate::base64::base64_encode(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33]);
-        assert!(decrypt_string(&garbage).is_err());
+        let garbage = [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33];
+        assert!(decrypt(&garbage).is_err());
         assert!(decrypt(&[]).is_err(), "空 blob 应解密失败");
     }
 

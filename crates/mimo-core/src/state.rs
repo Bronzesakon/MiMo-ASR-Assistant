@@ -21,15 +21,6 @@ pub enum TaskOperation {
     Polish,
 }
 
-impl TaskOperation {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Transcription => "transcription",
-            Self::Polish => "polish",
-        }
-    }
-}
-
 /// 转写错误事件载荷（P2-04：与规整错误分离）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +86,6 @@ impl TaskEvent {
 
 #[derive(Clone, Debug)]
 pub(crate) enum TaskEventPayload {
-    Started,
     Stage(TaskStagePayload),
     Progress(TaskProgressPayload),
     Chunk(String),
@@ -121,7 +111,6 @@ pub(crate) struct TaskProgressPayload {
     pub(crate) total: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) enum TaskFailurePayload {
     Transcription(TranscriptionErrorPayload),
