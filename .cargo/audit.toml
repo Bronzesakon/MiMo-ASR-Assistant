@@ -1,0 +1,8 @@
+# RustSec scans the full lockfile, so keep these ignores limited to the Linux-only AT-SPI/DBus chain.
+# The Windows MSVC CI verifies that these crates are absent from its target-resolved graph first.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]

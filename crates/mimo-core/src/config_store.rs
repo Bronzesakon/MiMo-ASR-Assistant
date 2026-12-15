@@ -1070,4 +1070,192 @@ mod tests {
         let patch = serde_json::json!({"qwen_key": "replacement"});
         assert!(business_conflict(&current, &base, &patch));
     }
+
+    fn test_paths(tag: &str) -> (Paths, TestDirectory) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "mimo_settings_test_{}_{}_{}_{}",
+            tag,
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            config: root.clone(),
+            log: root.join("logs"),
+            resources: root.clone(),
+        };
+        (paths, TestDirectory(root))
+    }
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn default_config_passes_validation() {
+        assert!(validate_config(&AppConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn invalid_theme_is_rejected() {
+        let config = AppConfig {
+            theme: "neon".into(),
+            ..Default::default()
+        };
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn invalid_slice_seconds_are_rejected() {
+        let config = AppConfig {
+            slice_seconds: 0,
+            ..Default::default()
+        };
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn unknown_asr_provider_is_rejected() {
+        let config = AppConfig {
+            asr_provider: "unknown-provider".into(),
+            ..Default::default()
+        };
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn custom_provider_requires_id_name_and_models() {
+        let mut custom = CustomProvider {
+            id: String::new(),
+            name: "Local".into(),
+            base_url: String::new(),
+            models: vec!["model".into()],
+        };
+        assert!(validate_custom_provider(&custom).is_err());
+
+        custom.id = "local".into();
+        custom.name.clear();
+        assert!(validate_custom_provider(&custom).is_err());
+
+        custom.name = "Local".into();
+        custom.models.clear();
+        assert!(validate_custom_provider(&custom).is_err());
+    }
+
+    #[test]
+    fn custom_provider_rejects_reserved_id_prefix() {
+        let custom = CustomProvider {
+            id: "custom_local".into(),
+            name: "Local".into(),
+            base_url: String::new(),
+            models: vec!["model".into()],
+        };
+        assert!(validate_custom_provider(&custom).is_err());
+    }
+
+    #[test]
+    fn stale_polish_provider_selections_fall_back_to_default() {
+        for polish_provider in ["removed-provider", "custom_missing"] {
+            let mut config = AppConfig {
+                polish_provider: polish_provider.into(),
+                polish_model: "removed-model".into(),
+                ..Default::default()
+            };
+            normalize_polish_config(&mut config);
+            assert_eq!(config.polish_provider, provider::BAILIAN);
+            let default = provider::get_providers()
+                .into_iter()
+                .find(|item| item.id == provider::BAILIAN)
+                .unwrap();
+            assert!(default.chat_models.contains(&config.polish_model));
+        }
+    }
+
+    #[test]
+    fn business_validation_rejects_invalid_provider_and_limits() {
+        let mut doc = SettingsDocument::default_doc();
+        doc.business.provider = "unsupported".into();
+        assert!(validate_business(&doc).is_err());
+
+        let mut doc = SettingsDocument::default_doc();
+        doc.business.concurrency = 0;
+        assert!(validate_business(&doc).is_err());
+
+        let mut doc = SettingsDocument::default_doc();
+        doc.business.rpm = 0;
+        assert!(validate_business(&doc).is_err());
+    }
+
+    #[test]
+    fn enabled_mcp_requires_an_authorized_workspace() {
+        let mut doc = SettingsDocument::default_doc();
+        doc.business.mcp_enabled = true;
+        assert!(validate_business(&doc)
+            .unwrap_err()
+            .contains("授权 MCP 工作区"));
+    }
+
+    #[test]
+    fn qwen_key_validation_rejects_malformed_values() {
+        assert!(validate_qwen_key("valid-Key_123").is_ok());
+        assert!(validate_qwen_key("key with spaces").is_err());
+        assert!(validate_qwen_key("key*value").is_err());
+        assert!(validate_qwen_key("密钥").is_err());
+        assert!(validate_qwen_key(&"a".repeat(4097)).is_err());
+    }
+
+    #[tokio::test]
+    async fn provider_key_is_encrypted_and_snapshots_only_expose_status() {
+        let (paths, _temp) = test_paths("provider-key");
+        let repo = SettingsRepository::init(&paths);
+        let secret = "sentinel-provider-secret";
+        let snapshot = repo
+            .set_provider_key(
+                0,
+                "mimo-api".into(),
+                SecretString::new(secret.into()),
+            )
+            .await
+            .unwrap();
+
+        assert!(snapshot.credentials.provider_keys["mimo-api"]);
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains(secret));
+        let disk = std::fs::read_to_string(cfg::config_path(&paths)).unwrap();
+        assert!(!disk.contains(secret));
+
+        let reloaded = SettingsRepository::init(&paths).runtime_settings();
+        assert_eq!(
+            reloaded
+                .credentials
+                .provider_key("mimo-api")
+                .unwrap()
+                .expose(),
+            secret
+        );
+    }
+
+    #[tokio::test]
+    async fn future_settings_schema_remains_read_only_and_unchanged() {
+        let (paths, _temp) = test_paths("future-schema");
+        let path = cfg::config_path(&paths);
+        let mut future = SettingsDocument::default_doc();
+        future.schema_version = SETTINGS_SCHEMA_VERSION + 1;
+        persist_document(&path, &future).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let repo = SettingsRepository::init(&paths);
+        let error = repo.set_theme(0, "dark".into()).await.unwrap_err();
+        assert_eq!(error.code, "VALIDATION");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }

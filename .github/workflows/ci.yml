@@ -113,6 +113,18 @@ jobs:
             Write-Host "Built from source: $version"
           }
       # cargo-audit 0.22.2 filters architecture and OS separately; it has no ABI selector.
+      - name: Verify RustSec ignores are excluded from Windows MSVC dependencies
+        shell: pwsh
+        run: |
+          $json = cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows target cargo metadata failed' }
+          $graph = $json | ConvertFrom-Json -Depth 100
+          $resolved = @{}
+          foreach ($node in $graph.resolve.nodes) { $resolved[$node.id] = $true }
+          $ignored = @('zbus_names', 'zvariant', 'zvariant_derive')
+          $unexpected = $graph.packages | Where-Object { $_.name -in $ignored -and $resolved.ContainsKey($_.id) }
+          if ($unexpected) { throw "RustSec exceptions entered Windows target: $($unexpected.name -join ', ')" }
+          Write-Host 'All ignored Linux DBus advisories are outside the Windows MSVC dependency graph.'
       - name: cargo audit for x86_64-pc-windows-msvc --deny warnings
         run: cargo audit --target-arch x86_64 --target-os windows --deny warnings
 
