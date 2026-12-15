@@ -13,7 +13,6 @@ use std::sync::Arc;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use zeroize::{Zeroize, Zeroizing};
 
-const PAGE_MAX_WIDTH: f32 = 680.0;
 const KEY_TOGGLE_WIDTH: f32 = 56.0;
 const KEY_SAVE_WIDTH: f32 = 88.0;
 const KEY_CELL_WIDTH: f32 = 48.0;
@@ -197,7 +196,6 @@ pub struct Preferences {
     qwen_vocabulary_text: String,
     qwen_vocabulary_id: String,
     qwen_context: Vec<(String, String)>,
-    qwen_sse: bool,
     mcp_enabled: bool,
     workspace: String,
     output_dir: String,
@@ -264,7 +262,7 @@ impl Preferences {
             asr_provider:cfg.config.asr_provider.clone(), base_asr_provider:cfg.config.asr_provider.clone(), asr_model:cfg.config.transcription_model.clone(), business_provider:business.provider.clone(), polish_provider:cfg.config.polish_provider.clone(), base_polish_provider:cfg.config.polish_provider.clone(), polish_model:cfg.config.polish_model.clone(), base_polish_model:cfg.config.polish_model.clone(),
             logging:cfg.config.logging_enabled, base_logging:cfg.config.logging_enabled, base_business, base_qwen, qwen_key_configured:business.qwen_configured, qwen_key_input:String::new(), key_provider_focus:None, provider_keys, key_inputs:HashMap::new(), key_visible:HashMap::new(),
             qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect, qwen_lang_hints:q.language_hints.join(", "),
-            qwen_vocabulary_text:vocabulary_text_value, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context, qwen_sse:q.sse,
+            qwen_vocabulary_text:vocabulary_text_value, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context,
             mcp_enabled:business.mcp_enabled, workspace:business.workspace, output_dir:business.output_dir, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
             prompts:rows, selected_prompt:selected, prompt_title, prompt_content, prompt_close_confirm:false, close_after_prompt_save:false, close_requested:false, custom, custom_edit:CustomProviderInput::default(), custom_models:String::new(), providers:provider_rows, show_key:false, busy:false, error:None, notice:None, rx:mpsc::unbounded_channel().1, tx:mpsc::unbounded_channel().0, repaint_ctx:egui::Context::default(),
         }
@@ -406,7 +404,6 @@ impl Preferences {
         if draft_qwen.vocabulary==old_qwen.vocabulary { self.qwen_vocabulary_text=vocabulary_text(&view.qwen.vocabulary); }
         if draft_qwen.vocabulary_id==old_qwen.vocabulary_id { self.qwen_vocabulary_id=view.qwen.vocabulary_id.clone(); }
         if draft_qwen.context==old_qwen.context { self.qwen_context=view.qwen.context.iter().map(|round|(round.user.clone(),round.assistant.clone())).collect(); }
-        if draft_qwen.sse==old_qwen.sse { self.qwen_sse=view.qwen.sse; }
         self.base_business=view.clone();
         self.base_qwen=view.qwen.clone();
         self.qwen_key_configured=view.qwen_configured;
@@ -497,7 +494,7 @@ impl Preferences {
             vocabulary:(current.vocabulary!=base.vocabulary).then_some(current.vocabulary.clone()),
             vocabulary_id:(current.vocabulary_id!=base.vocabulary_id).then_some(current.vocabulary_id.clone()),
             context:(current.context!=base.context).then_some(current.context.clone()),
-            sse:(current.sse!=base.sse).then_some(current.sse),
+            sse:(!base.sse).then_some(true),
         };
         if !qwen.is_empty() { patch.qwen=Some(qwen); }
         if self.base_business.mcp_enabled!=self.mcp_enabled { patch.mcp_enabled=Some(self.mcp_enabled); }
@@ -546,7 +543,7 @@ impl Preferences {
         let language_hints=if self.qwen_speaker{Vec::new()}else{self.qwen_lang_hints.split(',').map(str::trim).filter(|value|!value.is_empty()).map(str::to_owned).collect()};
         QwenOptions {
             speaker_diarization_enabled:self.qwen_speaker, keep_dialect:self.qwen_keep_dialect&&!self.qwen_speaker,
-            language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context, sse:self.qwen_sse,
+            language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context, sse:true,
         }
     }
 
@@ -616,7 +613,7 @@ impl Preferences {
     }
 
     fn footer_height(&self, ui: &egui::Ui, p: &design::Palette, full_width: f32) -> Option<f32> {
-        let content_width = (full_width - 48.0).clamp(120.0, PAGE_MAX_WIDTH);
+        let content_width = (full_width - 48.0).max(120.0);
         let mut content = 0.0_f32;
         let mut rows = 0usize;
         if let Some(error) = &self.error {
@@ -694,7 +691,7 @@ impl Preferences {
                     });
             });
             components::field(ui, "模型", |ui| {
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut self.asr_model).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.asr_model).desired_width(f32::INFINITY).interactive(false));
             });
             let asr_id = self.asr_provider.clone();
             let asr_name = self.provider_name(&asr_id);
@@ -718,14 +715,13 @@ impl Preferences {
         if self.business_provider == "qwen" {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = design::SPACE_4;
-                ui.checkbox(&mut self.qwen_sse, "启用 SSE");
                 ui.checkbox(&mut self.qwen_speaker, "分离说话人");
                 ui.add_enabled_ui(!self.qwen_speaker, |ui| {
                     ui.checkbox(&mut self.qwen_keep_dialect, "保留方言");
                 });
             });
             components::field_hint(ui, if self.qwen_speaker {
-                "说话人编号仅在本片有效。保存后将清除方言和语种提示。"
+                "长音频会按分段依次识别；说话人编号只在同一音频分段内有效，跨分段不保证是同一人。保存后将清除方言和语种提示。"
             } else {
                 "方言请选择中文或自动识别。模型可能自动整理口头重复。"
             });
@@ -747,12 +743,15 @@ impl Preferences {
                 .show(ui, |ui| {
                     components::field(ui, "预编译热词表 ID", |ui| {
                         components::text_input(ui, &mut self.qwen_vocabulary_id, "可选");
+                        components::field_hint(ui, "可选。填写百炼平台预先生成的热词表 ID；没创建过热词表就留空，直接在下方填写即时热词。");
                     });
                     components::field(ui, "即时热词", |ui| {
                         components::multiline_input(ui, &mut self.qwen_vocabulary_text, "阿里云百炼 5\nQwen Flash 50", 4);
                         components::field_hint(ui, "每行一个热词，末尾用空格分隔权重。权重 1-5，超级热词用 50（最多 50 个）；最多 2000 个，纯 ASCII 最多 7 段，其他最多 15 个字符。无法解析的行会被忽略。");
                     });
-                    components::field(ui, "上下文示例（最多 5 轮）", |ui| {
+                    components::field(ui, "上下文示例（可选，最多 5 轮）", |ui| {
+                        ui.add(egui::Label::new(RichText::new("给模型的对话参考，用于统一术语、人名或表达风格；不会替代待转写音频。每轮用户与助手合计最多 400 字。").size(11.0).color(p.text_tertiary)).wrap());
+                        ui.add_space(design::SPACE_2);
                         let mut remove: Option<usize> = None;
                         for (index, (user, assistant)) in self.qwen_context.iter_mut().enumerate() {
                             let chars = user.chars().count() + assistant.chars().count();
@@ -1099,7 +1098,7 @@ impl Preferences {
             components::text_input(ui, &mut self.output_dir, "默认输出目录");
         });
         components::field(ui, "可执行文件", |ui| {
-            ui.add_enabled(false, egui::TextEdit::singleline(&mut self.executable).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut self.executable).desired_width(f32::INFINITY).interactive(false));
             components::field_hint(ui, "MCP 可执行文件由应用托管，设置页仅允许查看；请只授权可信工作区。");
         });
         components::muted(ui, "转写并发数与每分钟请求上限同时影响 MCP 请求，请在“转文字”中调整。");
@@ -1179,8 +1178,6 @@ impl Preferences {
                 .show_separator_line(false)
                 .frame(egui::Frame::new().fill(p.surface).inner_margin(Margin::symmetric(24, 12)))
                 .show(ui, |ui| {
-                    let content_width = ui.available_width().min(PAGE_MAX_WIDTH);
-                    ui.set_width(content_width);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = design::SPACE_2;
                         if let Some(error) = &self.error {
@@ -1216,8 +1213,6 @@ impl Preferences {
                     egui::Frame::new()
                         .inner_margin(Margin::symmetric(24, 24))
                         .show(ui, |ui| {
-                            let width = ui.available_width().min(PAGE_MAX_WIDTH);
-                            ui.set_width(width);
                             ui.add_enabled_ui(!self.busy, |ui| {
                                 self.page_body(ui, core);
                             });
@@ -1313,6 +1308,7 @@ mod tests {
         assert_eq!(options.vocabulary["Qwen Flash"],50);
         assert_eq!(options.vocabulary["阿里云百炼"],3);
         assert_eq!(options.vocabulary.len(),3);
+        assert!(options.sse);
         let value=serde_json::to_value(&options).unwrap();
         for field in ["region","workspace_id","base_url"] {
             assert!(value.get(field).is_none());
@@ -1335,7 +1331,7 @@ mod tests {
                 key_provider_focus:None,provider_keys:HashMap::new(),key_inputs:HashMap::new(),key_visible:HashMap::new(),
                 qwen_speaker:false,
                 qwen_keep_dialect:false,qwen_lang_hints:String::new(),qwen_vocabulary_text:String::new(),qwen_vocabulary_id:String::new(),
-                qwen_context:vec![],qwen_sse:true,mcp_enabled:false,workspace:String::new(),output_dir:String::new(),
+                qwen_context:vec![],mcp_enabled:false,workspace:String::new(),output_dir:String::new(),
                 executable:String::new(),concurrency:"1".into(),rpm:"60".into(),prompts:vec![],selected_prompt:String::new(),
                 prompt_title:String::new(),prompt_content:String::new(),prompt_close_confirm:false,close_after_prompt_save:false,close_requested:false,
                 custom:vec![],custom_edit:CustomProviderInput::default(),custom_models:String::new(),providers:vec![],show_key:false,

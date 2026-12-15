@@ -88,20 +88,20 @@ impl Palette {
         Self {
             base,
             surface: base,
-            elevated: Color32::from_rgb(0x1f, 0x1f, 0x1f),
-            overlay: Color32::from_rgb(0x25, 0x25, 0x25),
-            hover: Color32::from_rgb(0x2a, 0x2a, 0x2a),
-            active: Color32::from_rgb(0x33, 0x33, 0x33),
-            text: Color32::from_rgb(0xed, 0xed, 0xec),
-            text_secondary: Color32::from_rgb(0xa1, 0xa1, 0xa0),
-            text_tertiary: Color32::from_rgb(0x6f, 0x6f, 0x6e),
-            text_disabled: Color32::from_rgb(0x4a, 0x4a, 0x49),
-            border: Color32::from_rgb(0x27, 0x27, 0x26),
-            border_subtle: Color32::from_rgb(0x1f, 0x1f, 0x1e),
-            border_strong: Color32::from_rgb(0x3a, 0x3a, 0x38),
+            elevated: Color32::from_rgb(0x27, 0x27, 0x27),
+            overlay: Color32::from_rgb(0x2d, 0x2d, 0x2d),
+            hover: Color32::from_rgb(0x33, 0x33, 0x33),
+            active: Color32::from_rgb(0x3d, 0x3d, 0x3d),
+            text: Color32::from_rgb(0xf1, 0xf1, 0xf0),
+            text_secondary: Color32::from_rgb(0xb7, 0xb7, 0xb5),
+            text_tertiary: Color32::from_rgb(0x8d, 0x8d, 0x8b),
+            text_disabled: Color32::from_rgb(0x6c, 0x6c, 0x6a),
+            border: Color32::from_rgb(0x3c, 0x3c, 0x3a),
+            border_subtle: Color32::from_rgb(0x32, 0x32, 0x31),
+            border_strong: Color32::from_rgb(0x54, 0x54, 0x50),
             accent: Color32::from_rgb(0x6e, 0x9e, 0xff),
             accent_hover: Color32::from_rgb(0x85, 0xae, 0xff),
-            accent_muted: Color32::from_rgba_unmultiplied(110, 158, 255, 31),
+            accent_muted: Color32::from_rgba_unmultiplied(110, 158, 255, 40),
             success: Color32::from_rgb(0x5c, 0xb8, 0x5c),
             success_muted: Color32::from_rgba_unmultiplied(92, 184, 92, 31),
             warning: Color32::from_rgb(0xd4, 0xa8, 0x4b),
@@ -116,20 +116,20 @@ impl Palette {
         Self {
             base,
             surface: base,
-            elevated: Color32::from_rgb(0xf5, 0xf5, 0xf4),
-            overlay: Color32::from_rgb(0xee, 0xee, 0xed),
-            hover: Color32::from_rgb(0xe8, 0xe8, 0xe7),
-            active: Color32::from_rgb(0xde, 0xde, 0xdd),
+            elevated: Color32::WHITE,
+            overlay: Color32::from_rgb(0xe9, 0xe9, 0xe8),
+            hover: Color32::from_rgb(0xe4, 0xe4, 0xe3),
+            active: Color32::from_rgb(0xd8, 0xd8, 0xd7),
             text: Color32::from_rgb(0x1a, 0x1a, 0x19),
-            text_secondary: Color32::from_rgb(0x6b, 0x6b, 0x6a),
-            text_tertiary: Color32::from_rgb(0x9c, 0x9c, 0x9b),
-            text_disabled: Color32::from_rgb(0xc4, 0xc4, 0xc3),
-            border: Color32::from_rgb(0xe4, 0xe4, 0xe3),
-            border_subtle: Color32::from_rgb(0xeb, 0xeb, 0xea),
-            border_strong: Color32::from_rgb(0xd0, 0xd0, 0xcf),
+            text_secondary: Color32::from_rgb(0x55, 0x55, 0x54),
+            text_tertiary: Color32::from_rgb(0x75, 0x75, 0x74),
+            text_disabled: Color32::from_rgb(0xa0, 0xa0, 0x9e),
+            border: Color32::from_rgb(0xc4, 0xc4, 0xc2),
+            border_subtle: Color32::from_rgb(0xdc, 0xdc, 0xdb),
+            border_strong: Color32::from_rgb(0x9d, 0x9d, 0x9b),
             accent: Color32::from_rgb(0x25, 0x63, 0xeb),
-            accent_hover: Color32::from_rgb(0x3b, 0x82, 0xf6),
-            accent_muted: Color32::from_rgba_unmultiplied(37, 99, 235, 20),
+            accent_hover: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+            accent_muted: Color32::from_rgba_unmultiplied(37, 99, 235, 28),
             success: Color32::from_rgb(0x16, 0x9c, 0x47),
             success_muted: Color32::from_rgba_unmultiplied(22, 163, 74, 20),
             warning: Color32::from_rgb(0xca, 0x8a, 0x04),
@@ -172,17 +172,17 @@ fn style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
         visuals.widgets.hovered.bg_fill = p.hover;
         visuals.widgets.hovered.weak_bg_fill = p.hover;
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, p.border_strong);
         visuals.widgets.hovered.corner_radius = CornerRadius::same(RADIUS_MD);
         visuals.widgets.active.bg_fill = p.active;
         visuals.widgets.active.weak_bg_fill = p.active;
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.border_strong);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.5, p.accent);
         visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_MD);
         visuals.widgets.open.bg_fill = p.surface;
         visuals.widgets.open.weak_bg_fill = p.elevated;
         visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
-        visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent);
+        visuals.widgets.open.bg_stroke = Stroke::new(1.5, p.accent);
         visuals.widgets.open.corner_radius = CornerRadius::same(RADIUS_MD);
         visuals.selection.bg_fill = p.accent_muted;
         visuals.selection.stroke = Stroke::new(1.0, p.accent);
