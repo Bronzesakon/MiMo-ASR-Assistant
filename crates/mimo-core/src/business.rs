@@ -361,5 +361,3 @@ pub fn next_id() -> String {
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
-
-pub use crate::queue::dispatch;

@@ -94,7 +94,7 @@ fn restart_discards_unknown_credentials_and_keeps_chunk_local_speakers() {
     assert!(!file.recover().unwrap());
     let detail = file.detail();
     assert_eq!(detail.text.as_deref(), Some("原文"));
-    assert_eq!(detail.usage.input_tokens, 12);
+    assert_eq!(detail.usage.input_tokens, Some(12));
     assert_eq!(detail.speakers, vec![
         SpeakerRef { index: Some(1), speaker_id: 0 },
         SpeakerRef { index: Some(2), speaker_id: 0 },

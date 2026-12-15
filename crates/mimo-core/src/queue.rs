@@ -2,7 +2,7 @@
 //! the wakeup is expendable, the accumulated text, metadata and terminal event are not.
 use crate::{business, commands::{self, transcribe, ApiParams}, provider, AppState};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot};
 
 mod records;
 #[cfg(test)]
