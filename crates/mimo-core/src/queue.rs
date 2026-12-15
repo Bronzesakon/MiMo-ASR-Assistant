@@ -45,7 +45,7 @@ pub enum Command {
 pub enum Receipt {
     Queue(QueueSnapshot),
     Records(Vec<TaskSummary>),
-    Record(TaskDetail),
+    Record(Box<TaskDetail>),
     Admissions(Vec<AdmissionReceipt>),
     Task(TaskSummary),
     Prompts(commands::prompts::PromptDocument),
@@ -248,7 +248,7 @@ impl Queue {
                 queued: self.pending.iter().map(|job| self.files[self.find(&job.id).unwrap()].summary()).collect(),
             })),
             Command::Records(None) => Ok(Receipt::Records(self.files.iter().map(TaskRecord::summary).collect())),
-            Command::Records(Some(id)) => { let index = self.find(&id)?; Ok(Receipt::Record(self.files[index].detail())) }
+            Command::Records(Some(id)) => { let index = self.find(&id)?; Ok(Receipt::Record(Box::new(self.files[index].detail()))) }
             Command::PromptsList => Ok(Receipt::Prompts(records::prompts(app, PromptAction::List).await?)),
             Command::PromptSelect(id) => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Select(id)).await?)),
             Command::PromptCreate { title, content } => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Create { title, content }).await?)),

@@ -214,9 +214,9 @@ pub fn open(handle: &std::sync::Arc<AppState>, record: &TaskDetail) -> Result<()
     win::show_folder(&string(&dir)?)
 }
 
-fn append_speaker_part<'a>(
+fn append_speaker_part(
     out: &mut String,
-    remaining: &mut &'a str,
+    remaining: &mut &str,
     text: &str,
     speaker_id: Option<u64>,
     previous: &mut Option<Option<u64>>,

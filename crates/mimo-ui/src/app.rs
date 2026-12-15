@@ -126,7 +126,7 @@ impl App {
                 let rows=match dispatch(&core,Command::Records(None)).await? { Receipt::Records(rows)=>rows, _=>return Err("记录列表格式错误".into()) };
                 let selected=rows.iter().find(|row|row.id==id).or_else(||rows.first());
                 let detail=match selected {
-                    Some(row)=>match dispatch(&core,Command::Records(Some(row.id.clone()))).await? { Receipt::Record(record)=>Some(record), _=>return Err("记录详情格式错误".into()) },
+                    Some(row)=>match dispatch(&core,Command::Records(Some(row.id.clone()))).await? { Receipt::Record(record)=>Some(*record), _=>return Err("记录详情格式错误".into()) },
                     None=>None,
                 };
                 Ok(Message::Snapshot(id,rows,queue,detail))

@@ -643,7 +643,7 @@ struct SchemaProbe {
 #[derive(Debug)]
 enum LoadError {
     Corrupt,
-    Future(SettingsDocument),
+    Future(Box<SettingsDocument>),
 }
 
 /// 启动时唯一一次读取磁盘并 DPAPI 解密，后续 load/runtime 均走内存缓存。
@@ -675,7 +675,7 @@ fn load_repository(path: &Path) -> SettingsRepoState {
             read_only_reason: None,
         },
         Err(LoadError::Future(doc)) => SettingsRepoState {
-            doc,
+            doc: *doc,
             notice: Some("设置文件由较新版本创建，当前以只读方式打开".into()),
             read_only_reason: Some("设置 schema 高于当前应用支持版本".into()),
         },
@@ -706,7 +706,7 @@ fn load_repository(path: &Path) -> SettingsRepoState {
                     }
                 }
                 Err(LoadError::Future(doc)) => SettingsRepoState {
-                    doc,
+                    doc: *doc,
                     notice: Some("设置备份由较新版本创建，当前以只读方式打开".into()),
                     read_only_reason: Some("设置 schema 高于当前应用支持版本".into()),
                 },
@@ -726,7 +726,7 @@ fn decode_document(text: &str) -> Result<SettingsDocument, LoadError> {
     let probe: SchemaProbe = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
     if probe.schema_version > SETTINGS_SCHEMA_VERSION {
         let doc = serde_json::from_slice(&plaintext).unwrap_or_else(|_| SettingsDocument::default_doc());
-        return Err(LoadError::Future(doc));
+        return Err(LoadError::Future(Box::new(doc)));
     }
     let mut doc: SettingsDocument = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
     doc.schema_version = SETTINGS_SCHEMA_VERSION;
