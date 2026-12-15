@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[cfg(test)]
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,9 +111,6 @@ pub struct TaskRecord {
     pub tokens: Option<String>,
     #[serde(skip, default)]
     pub queued_operation: Option<TaskOperation>,
-    #[cfg(test)]
-    #[serde(skip, default = "Value::default")]
-    test_compat: Value,
 }
 impl Default for TaskRecord {
     fn default() -> Self {
@@ -123,7 +120,6 @@ impl Default for TaskRecord {
             transcription_word_count: None, polished: None, polished_word_count: None, polish_stage: None,
             flash: None, model: None, paths: None, output_dir: None, error: None, stage: None,
             run_id: String::new(), generation: 0, tokens: None, queued_operation: None,
-            #[cfg(test)] test_compat: Value::Null,
         }
     }
 }
@@ -136,7 +132,6 @@ impl TaskRecord {
             polished_word_count: Some(0), polish_stage: Some(PolishStage::Idle), flash: None, model: None,
             paths: None, output_dir, error: None, stage: None, run_id: String::new(), generation: 0,
             tokens: None, queued_operation: None,
-            #[cfg(test)] test_compat: Value::Null,
         }
     }
     pub fn current_status(&self) -> TaskStatus { self.status.unwrap_or(TaskStatus::Waiting) }
@@ -212,24 +207,6 @@ impl TaskRecord {
         self.transcription_word_count = Some(count(self.transcription.as_deref().unwrap_or_default()) as u64);
         self.polished_word_count = Some(count(self.polished.as_deref().unwrap_or_default()) as u64);
     }
-    #[cfg(test)]
-    pub(super) fn absorb_test_compat(&mut self) {
-        if let Some(status) = self.test_compat.get("status").and_then(Value::as_str) {
-            self.status = Some(match status {
-                "waiting" => TaskStatus::Waiting, "queued" => TaskStatus::Queued,
-                "processing" => TaskStatus::Processing, "transcribing" => TaskStatus::Transcribing,
-                "pausing" => TaskStatus::Pausing, "paused" => TaskStatus::Paused,
-                "polishing" => TaskStatus::Polishing, "cancelling" => TaskStatus::Cancelling,
-                "completed" => TaskStatus::Completed, "failed" => TaskStatus::Failed,
-                "cancelled" => TaskStatus::Cancelled, _ => self.current_status(),
-            });
-        }
-    }
-}
-#[cfg(test)]
-impl std::ops::IndexMut<&str> for TaskRecord {
-    fn index_mut(&mut self, key: &str) -> &mut Self::Output { &mut self.test_compat[key] }
-    type Output = Value;
 }
 
 /// Flash extension members unknown to this version are ignored when reading history and omitted on save.
@@ -370,43 +347,6 @@ pub(super) async fn prompts(app: &std::sync::Arc<crate::AppState>, action: Promp
     }
 }
 
-#[cfg(test)]
-pub(super) fn active(value: &Value) -> bool { serde_json::from_value::<TaskRecord>(value.clone()).is_ok_and(|task| task.is_active()) }
-#[cfg(test)]
-pub(super) fn recover(value: &mut Value) -> Result<bool, String> {
-    let before = value.clone();
-    scrub_legacy(value);
-    let mut task: TaskRecord = serde_json::from_value(value.clone()).map_err(|_| "历史记录损坏，无法恢复")?;
-    let interrupted = task.recover()?;
-    *value = serde_json::to_value(task).map_err(|_| "历史记录损坏，无法恢复")?;
-    Ok(interrupted || *value != before)
-}
-#[cfg(test)]
-pub(super) fn record(value: &Value) -> Value {
-    serde_json::to_value(serde_json::from_value::<TaskRecord>(value.clone()).unwrap().detail()).unwrap()
-}
-#[cfg(test)]
-pub(super) fn summary(value: &Value) -> Value {
-    serde_json::to_value(serde_json::from_value::<TaskRecord>(value.clone()).unwrap().summary()).unwrap()
-}
-#[cfg(test)]
-pub(super) fn finish(value: &mut Value, mail: super::events::Mail) {
-    let mut task: TaskRecord = serde_json::from_value(value.clone()).unwrap_or_default();
-    task.finish(mail);
-    *value = serde_json::to_value(task).unwrap();
-}
-#[cfg(test)]
-fn scrub_legacy(value: &mut Value) {
-    match value {
-        Value::Object(map) => map.retain(|key, child| {
-            let lower = key.to_ascii_lowercase();
-            if lower.ends_with("token") || ["key", "secret", "authorization", "password", "credential", "headers"].iter().any(|part| lower.contains(part)) { return false; }
-            scrub_legacy(child); true
-        }),
-        Value::Array(items) => items.iter_mut().for_each(scrub_legacy),
-        _ => (),
-    }
-}
 
 #[cfg(test)]
 mod typed_tests {

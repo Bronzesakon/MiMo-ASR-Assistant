@@ -1,7 +1,7 @@
 //! One writer for manual and MCP jobs. Workers have one coalescing mailbox per run;
 //! the wakeup is expendable, the accumulated text, metadata and terminal event are not.
 use crate::{business, commands::{self, transcribe, ApiParams}, provider, AppState};
-use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 mod records;
@@ -12,11 +12,6 @@ pub(crate) use events::Events;
 use events::Mail;
 pub use records::{AdmissionReceipt, FlashChunk, FlashParameters, FlashSentence, FlashSnapshot, FlashUsage, FlashWord, PolishStage, QueueSnapshot, SpeakerRef, TaskDetail, TaskOperation, TaskRecord, TaskSource, TaskStage, TaskStatus, TaskSummary};
 use records::PromptAction;
-#[cfg(test)]
-use records::{active, finish, record, recover};
-
-#[cfg(test)]
-use serde_json::Value;
 
 type Reply = Result<Receipt, String>;
 
@@ -75,8 +70,6 @@ struct Queue { files: Vec<TaskRecord>, pending: VecDeque<Job>, running: Vec<Stri
 impl Queue {
     fn find(&self, id: &str) -> Result<usize, String> { self.files.iter().position(|f| f.id == id).ok_or_else(|| "任务不存在".into()) }
     fn enqueue(&mut self, index: usize, resume: bool, prompt: Option<String>) -> Result<(), String> {
-        #[cfg(test)]
-        self.files[index].absorb_test_compat();
         let file = &mut self.files[index];
         let status = file.current_status();
         if status.is_active() && !(resume && status == TaskStatus::Paused) || resume != (status == TaskStatus::Paused) {
@@ -117,19 +110,6 @@ impl Queue {
             if !manual { self.enqueue(self.files.len() - 1, false, None)?; }
         }
         Ok(rows)
-    }
-    #[cfg(test)]
-    fn admit(&mut self, items: &Value, manual: bool) -> Result<Value, String> {
-        let inputs = items.as_array().filter(|a| !a.is_empty() && a.len() <= crate::constants::MAX_IMPORT_BATCH).ok_or("请检查导入数量")?;
-        let parsed = inputs.iter().map(|input| Ok(AdmissionItem {
-            id: input["id"].as_str().map(str::to_owned),
-            path: input["path"].as_str().filter(|s| !s.trim().is_empty()).ok_or("参数无效")?.to_owned(),
-            output_dir: input["outputDir"].as_str().map(str::to_owned),
-            size: input["size"].as_u64().unwrap_or(0),
-            duration: input["duration"].as_f64().unwrap_or(0.0),
-        })).collect::<Result<Vec<_>, String>>()?;
-        let rows = self.admit_items(&parsed, if manual { TaskSource::Manual } else { TaskSource::Mcp })?;
-        serde_json::to_value(rows).map_err(|_| "无法编码队列回执".into())
     }
     async fn pump(&mut self, app: &Arc<AppState>) {
         while self.running.len() < self.limit {

@@ -199,6 +199,9 @@ pub fn business_update_typed(
     mut qwen_key: Option<Zeroizing<String>>,
 ) -> Result<BusinessSettingsSnapshot, String> {
     let _guard = UPDATE.lock().map_err(|_| "设置忙")?;
+    let qwen_key = qwen_key
+        .take()
+        .map(|mut key| SecretString::new(std::mem::take(&mut *key)));
     let snapshot = handle.config.update_business_typed(base, patch, qwen_key)?;
     handle.asr.0.set_rpm(snapshot.rpm);
     mcp::settings_changed();

@@ -85,8 +85,8 @@ async fn dispatch_value(h:&std::sync::Arc<AppState>,command:Command)->Result<Val
     receipt_value(queue::dispatch(h,command).await?)
 }
 fn prompt_command(args:&Value)->Result<Command,String>{
-    let id=||args.get("id").unwrap_or(&args["prompt_id"]).as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".into());
-    let required=|key:&str|args[key].as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".into());
+    let id=||args.get("id").unwrap_or(&args["prompt_id"]).as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".to_string());
+    let required=|key:&str|args[key].as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned).ok_or_else(||"参数无效".to_string());
     match args["action"].as_str(){
         Some("list")=>Ok(Command::PromptsList),
         Some("select")=>Ok(Command::PromptSelect(id()?)),

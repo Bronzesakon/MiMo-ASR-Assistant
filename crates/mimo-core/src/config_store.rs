@@ -143,7 +143,7 @@ impl fmt::Debug for Credentials {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct BusinessSettings {
     pub provider: String,
@@ -169,7 +169,7 @@ impl Default for BusinessSettings {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct SettingsDocument {
     schema_version: u64,
@@ -514,7 +514,7 @@ impl SettingsRepository {
         let key_supplied = qwen_key.is_some();
         let result = self.transact(None, true, |current, candidate| {
             if let Some(base) = &base {
-                let current_view = business_snapshot(current);
+                let current_view = business_snapshot_from_doc(current);
                 let current_value = serde_json::to_value(current_view)
                     .map_err(|_| "无法读取业务设置".to_string())?;
                 let key_conflict = key_supplied
@@ -538,7 +538,7 @@ impl SettingsRepository {
         let key_supplied = qwen_key.is_some();
         self.transact(None, true, move |current, candidate| {
             if let Some(base) = &base {
-                let current_view = business_snapshot_typed(current);
+                let current_view = business_snapshot_typed_from_doc(current);
                 if (key_supplied && current_view.qwen_key_revision != base.qwen_key_revision)
                     || business_typed_conflict(&current_view, base, &patch)
                 {
@@ -605,25 +605,32 @@ fn snapshot_state(state: &SettingsRepoState) -> ConfigSnapshot {
 }
 
 fn business_snapshot(state: &SettingsRepoState) -> BusinessSettingsSnapshot {
-    let qwen_configured = state
-        .doc
+    business_snapshot_from_doc(&state.doc)
+}
+
+fn business_snapshot_from_doc(doc: &SettingsDocument) -> BusinessSettingsSnapshot {
+    let qwen_configured = doc
         .credentials
         .qwen_key()
         .is_some_and(|key| !key.expose().is_empty());
     BusinessSettingsSnapshot {
-        settings: state.doc.business.clone(),
+        settings: doc.business.clone(),
         qwen_key: if qwen_configured { "********" } else { "" }.into(),
         qwen_configured,
-        qwen_key_revision: state.doc.qwen_key_revision,
+        qwen_key_revision: doc.qwen_key_revision,
         languages: qwen::LANGUAGES,
-        slice_seconds: state.doc.config.slice_seconds,
-        mcp_running: state.doc.business.mcp_enabled && crate::mcp::status(),
+        slice_seconds: doc.config.slice_seconds,
+        mcp_running: doc.business.mcp_enabled && crate::mcp::status(),
         executable: std::env::current_exe().ok(),
     }
 }
 
 fn business_snapshot_typed(state: &SettingsRepoState) -> crate::business::BusinessSettingsSnapshot {
-    let snapshot = business_snapshot(state);
+    business_snapshot_typed_from_doc(&state.doc)
+}
+
+fn business_snapshot_typed_from_doc(doc: &SettingsDocument) -> crate::business::BusinessSettingsSnapshot {
+    let snapshot = business_snapshot_from_doc(doc);
     let settings = snapshot.settings;
     crate::business::BusinessSettingsSnapshot {
         provider: settings.provider,

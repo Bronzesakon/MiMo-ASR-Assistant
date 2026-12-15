@@ -8,7 +8,7 @@ use crate::AppState;
 use crate::api;
 use crate::provider::BAILIAN_QWEN;
 use crate::state::{
-    finish_task, CommandError, PolishErrorPayload, TaggedEmitter, TaskEntry, TaskEvent,
+    finish_task, CommandError, PolishErrorPayload, TaggedEmitter, TaskEntry,
     TaskEventPayload, TaskOperation,
 };
 use crate::{cancel, prompt};
