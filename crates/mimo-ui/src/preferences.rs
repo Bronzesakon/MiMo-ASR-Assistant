@@ -175,7 +175,7 @@ impl Preferences {
     fn from_snapshot(cfg: mimo_core::settings::ConfigSnapshot, business: BusinessSettingsSnapshot, prompts: mimo_core::prompts::PromptDocument) -> Self {
         let provider_keys=cfg.credentials.provider_keys;
         let custom_keys=cfg.credentials.custom_provider_keys;
-        let custom=cfg.config.custom_providers.into_iter().map(|p| {
+        let custom: Vec<CustomProviderInput> = cfg.config.custom_providers.into_iter().map(|p| {
             let key_configured=custom_keys.get(&p.id).copied().unwrap_or(false);
             CustomProviderInput{id:p.id,name:p.name,base_url:p.base_url,key_configured,api_key:String::new(),models:p.models}
         }).collect();
