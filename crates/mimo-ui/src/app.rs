@@ -4,7 +4,7 @@ use mimo_core::{dispatch, fs, AppState, Command, Desktop, ImportItem, Paths, Que
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, Instant}};
 
 enum Message {
-    Snapshot(String, Vec<TaskSummary>, QueueSnapshot, Option<TaskDetail>),
+    Snapshot(String, Vec<TaskSummary>, QueueSnapshot, Box<Option<TaskDetail>>),
     Notice(String),
     RefreshFailed(String),
     Selected(String),
@@ -129,7 +129,7 @@ impl App {
                     Some(row)=>match dispatch(&core,Command::Records(Some(row.id.clone()))).await? { Receipt::Record(record)=>Some(*record), _=>return Err("记录详情格式错误".into()) },
                     None=>None,
                 };
-                Ok(Message::Snapshot(id,rows,queue,detail))
+                Ok(Message::Snapshot(id,rows,queue,Box::new(detail)))
             }.await;
             Ok(snapshot.unwrap_or_else(Message::RefreshFailed))
         });
@@ -184,7 +184,7 @@ impl eframe::App for App {
             if let Some(window)=frame.winit_window() { window.set_visible(false); }
         }
         while let Ok(message)=self.rx.try_recv(){match message {
-            Message::Snapshot(requested,files,queue,record)=>{self.refreshing=false;self.pending=false;if requested!=self.selected{continue;}self.files=files;self.queue=queue;if self.selected.is_empty()||record.as_ref().is_some_and(|r|r.summary.id==self.selected)||!self.files.iter().any(|r|r.id==self.selected){self.selected=record.as_ref().map(|r|r.summary.id.clone()).unwrap_or_default();self.record=record;}self.next_refresh=Instant::now()+Duration::from_millis(250);}
+            Message::Snapshot(requested,files,queue,record)=>{self.refreshing=false;self.pending=false;if requested!=self.selected{continue;}self.files=files;self.queue=queue;if self.selected.is_empty()||record.as_ref().is_some_and(|r|r.summary.id==self.selected)||!self.files.iter().any(|r|r.id==self.selected){self.selected=record.as_ref().map(|r|r.summary.id.clone()).unwrap_or_default();self.record=*record;}self.next_refresh=Instant::now()+Duration::from_millis(250);}
             Message::Notice(text)=>{self.notice=text;self.pending=false;self.refresh_pending.store(true,Ordering::Release);}
             Message::RefreshFailed(error)=>{self.refreshing=false;self.pending=false;self.notice=error;self.refresh_pending.store(true,Ordering::Release);self.next_refresh=Instant::now()+Duration::from_secs(1);}
             Message::Selected(id)=>{self.selected=id;self.record=None;self.pending=false;self.refresh_pending.store(true,Ordering::Release);self.next_refresh=Instant::now();}
