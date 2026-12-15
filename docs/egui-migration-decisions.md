@@ -8,11 +8,11 @@
 ## 已批准的新架构（2026-12-15；实现状态以验证记录为准）
 
 - **优先级**：安全与高性能优先，其次是功能健壮性。
-- **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版目标为 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
+- **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版使用 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
 - **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是兼容边界，现有外部工具名及参数保持不变，内部由适配层映射。详细工具契约见 [MCP 使用说明](mcp.md)。
-- **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。运行时确认增量不触发全量写盘、终态及时落盘仍待验证。
-- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；当前尚未生成。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
-- 截至 2026-12-15，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。以上为静态代码状态，本轮尚未构建或运行验证。
+- **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。2026-12-15 Windows CI run #35 的单元测试与构建已通过；50,000 字符长文本的运行时帧间隔、写入次数与延迟未做性能压测，仍待补充实测。
+- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-15 run #35 已生成并上传 artifact `tinggao-setup-rewrite-egui`（未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
+- 截至 2026-12-15，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。2026-12-15 Windows MSVC CI run #35 已通过 check/test/Clippy/Release、RustSec 与 NSIS 安装器验收（Core 219/219、UI 14/14）。
 
 ## 听稿 UI 设计规范与实现状态（2026-12-14）
 
@@ -38,14 +38,14 @@
 
 ### 验证边界
 
-2026-12-14 的源码已通过本机 Windows GNU 锁定依赖测试、严格 Clippy 和 Release 构建；这些结果不覆盖 2026-12-15 后的存储与协议改动。GitHub Windows/MSVC CI 尚待本轮触发，CI `setup.exe` 尚未生成。真实窗口截图、resize/最大化、多显示器 DPI、拖放及任务交互、长文本帧时间、空闲工作集和 G2 真实密钥流程仍未验证，G2 尚未通过。辅助功能树读取成功但截图接口判定窗口 hidden/unrendered。详细状态见 [验证范围](verification.md)。本设计规范不等价于验收通过。
+2026-12-14 的源码已通过本机 Windows GNU 锁定依赖测试、严格 Clippy 和 Release 构建；这些结果不覆盖 2026-12-15 后的存储与协议改动。提交 `d4b18ba` 的 2026-12-15 Windows MSVC CI run #35 已通过自动测试、严格 Clippy、Release 构建与 NSIS 安装器验收并产出 `setup.exe` artifact；真实窗口截图、resize/最大化、多显示器 DPI、拖放及任务交互、长文本帧时间、空闲工作集和 G2 真实密钥流程仍未验证，G2 尚未通过。辅助功能树读取成功但截图接口判定窗口 hidden/unrendered。详细状态见 [验证范围](verification.md)。本设计规范不等价于验收通过。
 
 
 ## G0 迁移盘点与设计决策（历史记录）
 
 > 以下清单以迁移前本地 main `608b766` 加未提交的 Qwen/MCP 工作区为基准；命令清单、框架符号和行号只用于追溯旧代码，不描述当前文件结构。
 >
-> **已撤销的旧发布说明**：旧版 README 对 1.1.4 的“Releases 直接下载原始 EXE、不是 ZIP”描述及其 Release/tag 操作流程不再是本分支发布指引。本分支目标由 CI 生成 NSIS `setup.exe`；当前尚未生成。现行目标与状态以上方“已批准的新架构”为准。
+> **已撤销的旧发布说明**：旧版 README 对 1.1.4 的“Releases 直接下载原始 EXE、不是 ZIP”描述及其 Release/tag 操作流程不再是本分支发布指引。本分支由 CI 生成 NSIS `setup.exe`；2026-12-15 run #35 已产出 artifact（未发布正式 Release）。现行目标与状态以上方“已批准的新架构”为准。
 >
 > 本节其余内容是迁移过程的分析与当时授权记录，不构成当前推送、合并或发布授权。
 
@@ -78,7 +78,7 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 2. 次高：commands/transcribe.rs / state.rs 的暂停交接、runId、generation、sequence、片内说话人及结果先于完成事件，必须保持顺序。
 3. 第三：ffmpeg_exe.rs / 打包。迁移资源根时保留安装态路径、SHA-256、图标、manifest 与 Windows 门禁，不能仅删 tauri_build。
 - 选 Tokio 有界 mpsc 单消费者串行处理业务命令，oneshot 回执；AppState 由 Arc 共享，沿用现有锁和事务。业务不等待 UI，合并进度通知，终态与正文可从 core 快照恢复。UI 线程 drain 并请求重绘；不用可能 lag 丢消息的 broadcast 承载唯一结果。
-- **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前目标与“尚未生成”状态见上方已批准架构。
+- **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前已由 2026-12-15 run #35 产出 artifact 且未发布，目标与状态见上方已批准架构。
 - **已撤销的旧数据兼容建议**：迁移初期曾建议沿用旧 DPAPI 历史和旧配置迁移。新架构已明确不读取或迁移 `config.json` / `ENC:`、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json`；旧文件保留不删除。MCP 功能仍保留，但其 JSON-RPC 外部工具名和参数不变。
 - `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui。本次迁移允许用 E 盘 Rust 工具链本地编译运行，同时推送分支执行 CI。未授权合并或发布。
