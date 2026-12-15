@@ -378,7 +378,9 @@ mod typed_tests {
             "polished":"规整文本","outputDir":"C:/out","queuedOperation":"polish",
             "flash":{"model":"flash-model","duration_ms":1234,"parameters":{"speaker_diarization_enabled":true},
                 "usage":{"total_tokens":2},"chunks":[{"index":2,"sentences":[{"speaker_id":4,"words":[{"speaker_id":5}]}]}]}});
-        let record: TaskRecord = serde_json::from_value(file).unwrap();
+        let mut record: TaskRecord = serde_json::from_value(file).unwrap();
+        assert!(record.queued_operation.is_none());
+        record.queued_operation = Some(TaskOperation::Polish);
         let summary = record.summary();
         assert_eq!(summary.status, Some(TaskStatus::Queued));
         assert_eq!(summary.duration_ms, 1234);

@@ -137,7 +137,7 @@ pub fn get_default_prompt(template_type: String) -> Result<String, String> {
     Ok(serde_json::to_string(&tmpl).unwrap_or_default())
 }
 
-fn provider_status_error(status: reqwest::StatusCode) -> String {
+fn provider_status_error(status: u16) -> String {
     format!("HTTP {}: 服务商返回错误", status)
 }
 
@@ -232,7 +232,7 @@ pub async fn fetch_custom_models(
 
         // 不把服务商错误正文返回给 UI；正文可能回显 Authorization 中的 API Key。
         let _ = endpoint::read_body_limited(response, endpoint::ERROR_BODY_LIMIT as u64).await;
-        return Err(provider_status_error(status));
+        return Err(provider_status_error(status.as_u16()));
     }
 
     Err(format!(
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn provider_http_error_keeps_status_without_response_body() {
-        let error = provider_status_error(reqwest::StatusCode::UNAUTHORIZED);
+        let error = provider_status_error(401);
         assert_eq!(error, "HTTP 401: 服务商返回错误");
     }
 }
