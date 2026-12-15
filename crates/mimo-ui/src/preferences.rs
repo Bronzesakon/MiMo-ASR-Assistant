@@ -752,7 +752,8 @@ mod tests {
 
     #[test]
     fn custom_provider_debug_redacts_key() {
-        let input=CustomProviderInput{api_key:"sentinel-secret".into(),..Default::default()};
+        let mut input = CustomProviderInput::default();
+        input.api_key.push_str("sentinel-secret");
         assert!(!format!("{input:?}").contains("sentinel-secret"));
     }
 

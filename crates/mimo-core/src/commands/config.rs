@@ -137,6 +137,10 @@ pub fn get_default_prompt(template_type: String) -> Result<String, String> {
     Ok(serde_json::to_string(&tmpl).unwrap_or_default())
 }
 
+fn provider_status_error(status: reqwest::StatusCode) -> String {
+    format!("HTTP {}: 服务商返回错误", status)
+}
+
 /// 从自定义 OpenAI 兼容服务商获取可用模型列表（S-02：SSRF 防护 + 响应上限）
 pub async fn fetch_custom_models(
     base_url: String,
@@ -226,19 +230,24 @@ pub async fn fetch_custom_models(
             continue;
         }
 
-        // 错误正文最多保留 4 KiB（UTF-8 字符边界安全），不把超大正文带入错误/日志
-        let err_body = endpoint::read_body_limited(response, endpoint::ERROR_BODY_LIMIT as u64)
-            .await
-            .unwrap_or_else(|_| "(响应正文超限已丢弃)".to_string());
-        return Err(format!(
-            "HTTP {}: {}",
-            status,
-            endpoint::safe_error_body(&err_body)
-        ));
+        // 不把服务商错误正文返回给 UI；正文可能回显 Authorization 中的 API Key。
+        let _ = endpoint::read_body_limited(response, endpoint::ERROR_BODY_LIMIT as u64).await;
+        return Err(provider_status_error(status));
     }
 
     Err(format!(
         "获取模型列表失败: {}",
         last_err.unwrap_or_else(|| "无候选端点".to_string())
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_http_error_keeps_status_without_response_body() {
+        let error = provider_status_error(reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(error, "HTTP 401: 服务商返回错误");
+    }
 }

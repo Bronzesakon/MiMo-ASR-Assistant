@@ -85,7 +85,7 @@ fn failure(status:u16, code:&str, retry_after:Option<u64>) -> ApiError {
         500..=599 => "Flash 服务异常，请稍后重试",
         _ => "Flash 请求失败，请检查地址和配置",
     };
-    ApiError::HttpStatus {status,body:message.into(),retry_after}
+    ApiError::HttpStatus {status,safe_message:message,retry_after}
 }
 
 impl Transcript {

@@ -11,7 +11,7 @@ const BACKOFF_BASE_SECS: u64 = 2;
 const BACKOFF_JITTER_MAX_MS: u64 = 500;
 /// Retry-After 上限（秒）：防止恶意/异常服务端让客户端停等过久
 const RETRY_AFTER_CAP_SECS: u64 = 60;
-/// HttpStatus 错误携带的响应正文上限（B-07：500 字节，字符边界安全）
+/// HTTP 错误正文读取上限；正文只用于完成有限响应读取，不进入错误信息。
 const HTTP_STATUS_BODY_LIMIT: usize = 500;
 
 /// 全局共享 HTTP 客户端（连接池复用，减少并发场景下 TCP 握手开销）。
@@ -120,21 +120,18 @@ impl Default for ApiConfig {
     }
 }
 
-// 变体名不带统一的 "Error" 后缀（修复 clippy::enum_variant_names），
-// 类型名 ApiError 已表达错误语义。
-// B-07：thiserror 统一错误体系，保留原有 Display 文案（前端错误信息不变），
-// source() 链路完整；新增结构化 HttpStatus 变体（状态码 + 截断到 500 字节的响应体）
-// 与 Cancelled（B-08 取消专用）。
+// B-07：thiserror 统一错误体系，HTTP 错误只保留状态码与静态安全说明，
+// 不保留服务商响应正文，避免错误回显 Authorization 中的 API Key。
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("配置错误: {0}")]
     Config(String),
     #[error("HTTP 错误: {0}")]
     Http(String),
-    #[error("HTTP 错误: {status}: {body}")]
+    #[error("HTTP 错误: {status}: {safe_message}")]
     HttpStatus {
         status: u16,
-        body: String,
+        safe_message: &'static str,
         retry_after: Option<u64>,
     },
     // 注：原 Parse 变体随 Critical 修复删除——SSE 解析坏行仅记日志不报错，
@@ -202,7 +199,7 @@ fn send_error(e: reqwest::Error) -> ApiError {
 }
 
 /// 非成功响应统一构造结构化 HttpStatus 错误：
-/// 429 时读取 Retry-After（秒数）供退避使用；正文按 500 字节字符边界安全截断。
+/// 429 时读取 Retry-After（秒数）供退避使用；错误正文不进入错误对象。
 async fn status_error(response: reqwest::Response) -> ApiError {
     let status = response.status();
     let retry_after = if status.as_u16() == 429 {
@@ -215,14 +212,11 @@ async fn status_error(response: reqwest::Response) -> ApiError {
     } else {
         None
     };
-    let body =
-        match crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await {
-            Ok(text) => crate::endpoint::safe_error_body_limited(&text, HTTP_STATUS_BODY_LIMIT),
-            Err(_) => "(响应正文超限已丢弃)".to_string(),
-        };
+    // 只有限读取并丢弃错误正文，维持连接回收行为；绝不将正文放入错误对象。
+    let _ = crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await;
     ApiError::HttpStatus {
         status: status.as_u16(),
-        body,
+        safe_message: "服务商返回错误",
         retry_after,
     }
 }
@@ -444,11 +438,11 @@ fn bailian_error(err: ApiError) -> ApiError {
         ApiError::HttpStatus { status, retry_after, .. } => ApiError::HttpStatus {
             status,
             retry_after,
-            body: match status {
+            safe_message: match status {
                 401 | 403 => "请检查百炼密钥及模型权限",
                 429 => "百炼限流或额度不足",
                 _ => "百炼规整请求失败",
-            }.into(),
+            },
         },
         ApiError::Http(_) => ApiError::Http("百炼规整连接失败".into()),
         other => other,
@@ -1233,13 +1227,14 @@ mod tests {
         assert!(chat_body(&req).unwrap().get("enable_thinking").is_none());
         let err = bailian_error(ApiError::HttpStatus {
             status: 429,
-            body: "sentinel-key 正文".into(),
+            safe_message: "sentinel-key 正文",
             retry_after: Some(3),
         });
         assert!(err.is_retryable());
         assert_eq!(err.retry_after_secs(), Some(3));
         assert!(!err.to_string().contains("sentinel-key"));
         assert!(!err.to_string().contains("正文"));
+        assert_eq!(err.to_string(), "HTTP 错误: 429: 百炼限流或额度不足");
     }
 
     #[tokio::test]
@@ -1658,6 +1653,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_error_discards_provider_body() {
+        let sentinel = "sk-provider-echo-must-not-escape";
+        let body = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sentinel.len(),
+            sentinel
+        );
+        let addr = mock_http_server(body).await;
+        let response = http_client()
+            .get(format!("http://{addr}/error"))
+            .send()
+            .await
+            .expect("请求应返回 HTTP 响应");
+        let error = status_error(response).await;
+        assert_eq!(error.to_string(), "HTTP 错误: 401: 服务商返回错误");
+        assert!(!format!("{error:?}").contains(sentinel));
+    }
+
+    #[tokio::test]
     async fn read_body_limited_rejects_oversize_response() {
         // mock 超过上限的正文：必须稳定失败且不全量缓冲
         let limit: usize = 64 * 1024;
@@ -1694,7 +1708,7 @@ mod tests {
     fn http_status(status: u16, retry_after: Option<u64>) -> ApiError {
         ApiError::HttpStatus {
             status,
-            body: "err".to_string(),
+            safe_message: "服务商返回错误",
             retry_after,
         }
     }
@@ -1725,11 +1739,11 @@ mod tests {
     }
 
     #[test]
-    fn api_error_display_texts_unchanged() {
-        // 前端错误文案必须与改造前一致
+    fn api_error_display_texts_are_safe() {
+        // HTTP 错误只向调用方显示状态码和静态安全说明
         assert_eq!(ApiError::Config("k".to_string()).to_string(), "配置错误: k");
         assert_eq!(ApiError::Http("h".to_string()).to_string(), "HTTP 错误: h");
-        assert_eq!(http_status(401, None).to_string(), "HTTP 错误: 401: err");
+        assert_eq!(http_status(401, None).to_string(), "HTTP 错误: 401: 服务商返回错误");
         assert_eq!(ApiError::Timeout.to_string(), "请求超时");
         let io = ApiError::Io(std::io::Error::other("boom"));
         assert_eq!(io.to_string(), "IO 错误: boom");
