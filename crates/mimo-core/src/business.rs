@@ -32,8 +32,6 @@ pub struct BusinessSettingsSnapshot {
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct QwenOptionsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker_diarization_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_dialect: Option<bool>,
@@ -51,8 +49,7 @@ pub struct QwenOptionsPatch {
 
 impl QwenOptionsPatch {
     pub fn is_empty(&self) -> bool {
-        self.base_url.is_none()
-            && self.speaker_diarization_enabled.is_none() && self.keep_dialect.is_none()
+        self.speaker_diarization_enabled.is_none() && self.keep_dialect.is_none()
             && self.language_hints.is_none() && self.vocabulary.is_none() && self.vocabulary_id.is_none()
             && self.context.is_none() && self.sse.is_none()
     }
@@ -356,4 +353,24 @@ pub fn next_id() -> String {
         crate::log::unix_micros(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen_patch_rejects_removed_connection_fields() {
+        for removed in [
+            r#"{"base_url":"https://maas.qianwenaiapi.com/api/v1"}"#,
+            r#"{"region":"cn-beijing"}"#,
+            r#"{"workspace_id":"ws-test"}"#,
+        ] {
+            assert!(serde_json::from_str::<QwenOptionsPatch>(removed).is_err());
+        }
+        let patch: QwenOptionsPatch = serde_json::from_str(r#"{"sse":false}"#).unwrap();
+        assert_eq!(patch.sse, Some(false));
+        assert!(!patch.is_empty());
+        assert!(QwenOptionsPatch::default().is_empty());
+    }
 }

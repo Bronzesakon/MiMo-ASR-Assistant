@@ -8,31 +8,37 @@ const CHAT_BASE: &str = "https://maas.qianwenaiapi.com/compatible-mode/v1";
 fn options() -> Options { Options::default() }
 
 #[test]
-fn official_base_url_is_default_and_key_is_independent() {
+fn official_endpoints_are_fixed_and_key_is_independent() {
+    assert_eq!(BASE_URL, "https://maas.qianwenaiapi.com/api/v1");
+    assert_eq!(ENDPOINT, ASR_ENDPOINT);
+    assert_eq!(CHAT_BASE_URL, CHAT_BASE);
     assert!(Options::default().validate().is_ok());
     assert_eq!(Options::default().endpoint().unwrap(), ASR_ENDPOINT);
     assert_eq!(Options::default().chat_base_url().unwrap(), CHAT_BASE);
     assert!(Session::new(options(),crate::config_store::SecretString::new("key".into())).is_ok());
     assert!(Session::new(options(),crate::config_store::SecretString::new(String::new())).is_err());
     assert!(Session::new(options(),crate::config_store::SecretString::new("key\r\nsecret".into())).is_err());
-    let mut opt=options();
-    for base in ["http://localhost", "https://maas.qianwenaiapi.com.evil", "https://foo@maas.qianwenaiapi.com", "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1", "https://maas.qianwenaiapi.com/?key=x", "https://maas.qianwenaiapi.com/compatible-mode/v1"] {
-        opt.base_url=base.into();assert!(opt.validate().is_err());
-    }
-    for base in ["https://maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com/", "https://maas.qianwenaiapi.com/api/v1", "https://maas.qianwenaiapi.com/api/v1/", ASR_ENDPOINT] {
-        opt.base_url=base.into();
-        assert_eq!(opt.endpoint().unwrap(),ASR_ENDPOINT);
-        assert_eq!(opt.chat_base_url().unwrap(),CHAT_BASE);
+
+    let retained: Options = serde_json::from_str(r#"{"speaker_diarization_enabled":true,"keep_dialect":false,"language_hints":["zh"],"vocabulary":{"词":50},"vocabulary_id":"v1","context":[{"user":"u","assistant":"a"}],"sse":false}"#).unwrap();
+    assert!(retained.speaker_diarization_enabled);
+    assert_eq!(retained.language_hints, vec!["zh"]);
+    assert_eq!(retained.vocabulary.get("词"), Some(&50));
+    assert_eq!(retained.vocabulary_id, "v1");
+    assert_eq!(retained.context, vec![Context { user: "u".into(), assistant: "a".into() }]);
+    assert!(!retained.sse);
+
+    for legacy in [
+        r#"{"base_url":"https://maas.qianwenaiapi.com/api/v1"}"#,
+        r#"{"region":"ap-southeast-1"}"#,
+        r#"{"workspace_id":"ws-test"}"#,
+        r#"{"region":"ap-southeast-1","workspace_id":"ws-test","base_url":"https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1"}"#,
+    ] {
+        assert!(serde_json::from_str::<Options>(legacy).is_err());
     }
     assert!(serde_json::from_str::<Options>(r#"{"polish":true}"#).is_err());
     assert!(serde_json::from_str::<Options>(r#"{"context":[{"user":"abc","system":"x"}]}"#).is_err());
-
-    let mut legacy: Options = serde_json::from_str(r#"{"region":"ap-southeast-1","workspace_id":"ws-test","base_url":"https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1"}"#).unwrap();
-    legacy.normalize_legacy();
-    assert!(legacy.region.is_empty() && legacy.workspace_id.is_empty() && legacy.base_url.is_empty());
-    assert_eq!(legacy.endpoint().unwrap(), ASR_ENDPOINT);
-    let serialized=serde_json::to_string(&legacy).unwrap();
-    assert!(!serialized.contains("region") && !serialized.contains("workspace_id"));
+    let serialized = serde_json::to_string(&Options::default()).unwrap();
+    assert!(!serialized.contains("region") && !serialized.contains("workspace_id") && !serialized.contains("base_url"));
 }
 
 #[test]

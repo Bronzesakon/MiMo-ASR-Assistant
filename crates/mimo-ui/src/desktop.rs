@@ -67,26 +67,52 @@ pub fn claim_instance() -> io::Result<Option<Instance>> {
 }
 
 pub fn fonts(ctx: &egui::Context) -> io::Result<String> {
-    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into()))
         .join("Fonts");
-    for name in ["msyh.ttc", "simhei.ttf", "simsun.ttc"] {
-        let Ok(data) = std::fs::read(dir.join(name)) else {
+    let mut definitions = FontDefinitions::default();
+    let mut loaded = Vec::new();
+
+    // The legacy Tauri renderer used the Windows UI fonts with CJK fallbacks.
+    for (file, key, family) in [
+        ("segoeui.ttf", "segoeui", FontFamily::Proportional),
+        ("consola.ttf", "consola", FontFamily::Monospace),
+    ] {
+        let Ok(data) = std::fs::read(dir.join(file)) else {
             continue;
         };
-        let mut fonts = FontDefinitions::default();
-        fonts
+        definitions
             .font_data
-            .insert(name.into(), Arc::new(FontData::from_owned(data)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(name.into());
-        }
-        ctx.set_fonts(fonts);
-        return Ok(name.to_owned());
+            .insert(key.into(), Arc::new(FontData::from_owned(data)));
+        definitions
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, key.into());
+        loaded.push(file);
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "缺少可用的中文系统字体",
-    ))
+
+    for (file, key) in [("msyh.ttc", "microsoft-yahei"), ("simhei.ttf", "simhei"), ("simsun.ttc", "simsun")] {
+        let Ok(data) = std::fs::read(dir.join(file)) else {
+            continue;
+        };
+        definitions
+            .font_data
+            .insert(key.into(), Arc::new(FontData::from_owned(data)));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            definitions.families.entry(family).or_default().push(key.into());
+        }
+        loaded.push(file);
+        break;
+    }
+
+    if loaded.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "缺少可用的系统字体",
+        ));
+    }
+    ctx.set_fonts(definitions);
+    Ok(loaded.join("+"))
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;

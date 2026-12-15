@@ -335,7 +335,6 @@ impl SettingsRepository {
         let mut state = load_repository(&path);
         if state.read_only_reason.is_none() {
             normalize_polish_config(&mut state.doc.config);
-            state.doc.business.qwen.normalize_legacy();
         }
         crate::log::set_enabled(state.doc.config.logging_enabled);
         Self {
@@ -721,15 +720,30 @@ fn load_repository(path: &Path) -> SettingsRepoState {
     }
 }
 
+/// 旧版曾持久化 Qwen 连接字段；现在地址固定，仅在加载时清洗，不再暴露到结构或接口。
+fn strip_legacy_qwen_fields(value: &mut Value) {
+    if let Some(qwen) = value
+        .get_mut("business")
+        .and_then(|business| business.get_mut("qwen"))
+        .and_then(Value::as_object_mut)
+    {
+        for field in ["region", "workspace_id", "base_url"] {
+            qwen.remove(field);
+        }
+    }
+}
+
 fn decode_document(text: &str) -> Result<SettingsDocument, LoadError> {
     let encoded = crate::base64::base64_decode(text).map_err(|_| LoadError::Corrupt)?;
     let plaintext = Zeroizing::new(dpapi::decrypt(&encoded).map_err(|_| LoadError::Corrupt)?);
     let probe: SchemaProbe = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
+    let mut value: Value = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
+    strip_legacy_qwen_fields(&mut value);
     if probe.schema_version > SETTINGS_SCHEMA_VERSION {
-        let doc = serde_json::from_slice(&plaintext).unwrap_or_else(|_| SettingsDocument::default_doc());
+        let doc = serde_json::from_value(value).unwrap_or_else(|_| SettingsDocument::default_doc());
         return Err(LoadError::Future(Box::new(doc)));
     }
-    let mut doc: SettingsDocument = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
+    let mut doc: SettingsDocument = serde_json::from_value(value).map_err(|_| LoadError::Corrupt)?;
     doc.schema_version = SETTINGS_SCHEMA_VERSION;
     Ok(doc)
 }
@@ -959,8 +973,7 @@ fn business_typed_conflict(
         || typed_field_conflict(&current.output_dir, &base.output_dir, patch.output_dir.as_ref())
         || typed_field_conflict(&current.mcp_enabled, &base.mcp_enabled, patch.mcp_enabled.as_ref())
         || patch.qwen.as_ref().is_some_and(|patch| {
-            typed_field_conflict(&current.qwen.base_url, &base.qwen.base_url, patch.base_url.as_ref())
-                || typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
+            typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
                 || typed_field_conflict(&current.qwen.keep_dialect, &base.qwen.keep_dialect, patch.keep_dialect.as_ref())
                 || typed_field_conflict(&current.qwen.language_hints, &base.qwen.language_hints, patch.language_hints.as_ref())
                 || typed_field_conflict(&current.qwen.vocabulary, &base.qwen.vocabulary, patch.vocabulary.as_ref())
@@ -989,7 +1002,6 @@ fn apply_business_typed_patch(
     if let Some(enabled) = patch.mcp_enabled { doc.business.mcp_enabled = enabled; }
     if let Some(qwen) = &patch.qwen {
         let options = &mut doc.business.qwen;
-        if let Some(value) = &qwen.base_url { options.base_url.clone_from(value); }
         if let Some(value) = qwen.speaker_diarization_enabled { options.speaker_diarization_enabled = value; }
         if let Some(value) = qwen.keep_dialect { options.keep_dialect = value; }
         if let Some(value) = &qwen.language_hints { options.language_hints.clone_from(value); }
@@ -1239,6 +1251,114 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
 
         let repo = SettingsRepository::init(&paths);
+        let error = repo.set_theme(0, "dark".into()).await.unwrap_err();
+        assert_eq!(error.code, "VALIDATION");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    fn encrypted_document(value: &Value) -> String {
+        let plaintext = Zeroizing::new(serde_json::to_vec(value).unwrap());
+        let ciphertext = crate::dpapi::encrypt(&plaintext).unwrap();
+        crate::base64::base64_encode(&ciphertext)
+    }
+
+    #[test]
+    fn business_patch_rejects_removed_qwen_connection_fields() {
+        for removed in ["region", "workspace_id", "base_url"] {
+            let mut doc = SettingsDocument::default_doc();
+            let mut patch = serde_json::json!({"qwen": {}});
+            patch["qwen"]
+                .as_object_mut()
+                .unwrap()
+                .insert(removed.into(), serde_json::json!("ignored"));
+            assert!(apply_business_patch(&mut doc, &mut patch, None).is_err());
+        }
+        let mut doc = SettingsDocument::default_doc();
+        let mut patch = serde_json::json!({"qwen": {"sse": false}});
+        apply_business_patch(&mut doc, &mut patch, None).unwrap();
+        assert!(!doc.business.qwen.sse);
+    }
+
+    #[test]
+    fn legacy_qwen_connection_fields_are_stripped_when_decoding() {
+        let legacy = serde_json::json!({
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "revision": 9,
+            "business": {"qwen": {
+                "region": "ap-southeast-1",
+                "workspace_id": "ws-test",
+                "base_url": "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1",
+                "keep_dialect": true,
+                "sse": false
+            }}
+        });
+        let doc = decode_document(&encrypted_document(&legacy)).unwrap();
+        assert_eq!(doc.revision, 9);
+        assert!(doc.business.qwen.keep_dialect);
+        assert!(!doc.business.qwen.sse);
+        let serialized = serde_json::to_value(&doc).unwrap();
+        for field in ["region", "workspace_id", "base_url"] {
+            assert!(serialized["business"]["qwen"].get(field).is_none());
+        }
+
+        let unknown = serde_json::json!({
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "business": {"qwen": {"endpoint": "https://example.com"}}
+        });
+        assert!(matches!(
+            decode_document(&encrypted_document(&unknown)),
+            Err(LoadError::Corrupt)
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_qwen_connection_fields_load_and_allow_saving() {
+        let (paths, _temp) = test_paths("legacy-qwen");
+        let legacy = serde_json::json!({
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "revision": 4,
+            "business": {"qwen": {
+                "region": "cn-beijing",
+                "workspace_id": "ws-old",
+                "base_url": "https://ws-old.cn-beijing.maas.aliyuncs.com/api/v1",
+                "vocabulary_id": "v1",
+                "sse": false
+            }},
+            "credentials": {"qwen_key": "test-key"}
+        });
+        std::fs::write(cfg::config_path(&paths), encrypted_document(&legacy)).unwrap();
+        let repo = SettingsRepository::init(&paths);
+        let snapshot = repo.snapshot().await;
+        assert!(snapshot.notice.is_none());
+        assert_eq!(snapshot.revision, 4);
+        assert!(snapshot.credentials.qwen_configured);
+        let runtime = repo.runtime_settings();
+        assert_eq!(runtime.business.qwen.vocabulary_id, "v1");
+        assert!(!runtime.business.qwen.sse);
+        assert_eq!(runtime.credentials.qwen_key().unwrap().expose(), "test-key");
+        repo.set_theme(4, "dark".into()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn future_settings_schema_with_legacy_qwen_fields_stays_readable() {
+        let (paths, _temp) = test_paths("future-legacy-qwen");
+        let path = cfg::config_path(&paths);
+        let mut future = serde_json::to_value(SettingsDocument::default_doc()).unwrap();
+        future["schema_version"] = serde_json::json!(SETTINGS_SCHEMA_VERSION + 1);
+        future["business"]["qwen"]["region"] = serde_json::json!("cn-beijing");
+        future["business"]["qwen"]["workspace_id"] = serde_json::json!("ws-future");
+        future["business"]["qwen"]["base_url"] =
+            serde_json::json!("https://ws-future.cn-beijing.maas.aliyuncs.com/api/v1");
+        future["business"]["qwen"]["sse"] = serde_json::json!(false);
+        std::fs::write(&path, encrypted_document(&future)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let repo = SettingsRepository::init(&paths);
+        let snapshot = repo.snapshot().await;
+        assert!(snapshot
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("较新版本")));
+        assert!(!repo.runtime_settings().business.qwen.sse);
         let error = repo.set_theme(0, "dark".into()).await.unwrap_err();
         assert_eq!(error.code, "VALIDATION");
         assert_eq!(std::fs::read(&path).unwrap(), before);

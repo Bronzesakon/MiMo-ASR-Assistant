@@ -11,7 +11,7 @@
 ## 常用调用
 
 1. 标准 MCP `initialize`、`notifications/initialized`、`tools/list`，然后用 `tools/call` 调用 `capabilities`、`settings` 和 `queue`。密钥只显示掩码。`set_key` 参数 `{"provider":"qwen"}` 仅唤起应用，请在本机填入，之后用 `settings` 检查。切勿向 AI 发送密钥。
-2. `configure` 每次提交一个设置，例如 `{"provider":"qwen"}`、`{"concurrency":2}` 或 `{"qwen":{"speaker_diarization_enabled":true,"language_hints":[],"keep_dialect":false}}`。多字段和连接信息变更需要本机确认。切片沿用原选项，RPM 上限为应用保守值 90。服务端原生润色不提供开关。
+2. `configure` 每次提交一个设置，例如 `{"provider":"qwen"}`、`{"concurrency":2}` 或 `{"qwen":{"speaker_diarization_enabled":true,"language_hints":[],"keep_dialect":false}}`。多字段百炼参数变更需要本机确认。`qwen` 只接受识别参数，不接受 `base_url`、`region` 或 `workspace_id`；官方地址固定，API Key 决定业务空间。切片沿用原选项，RPM 上限为应用保守值 90。服务端原生润色不提供开关。
 3. `submit` 示例 `{"paths":["会议.wav","复盘.mp4"]}`。调用方启动目录在已授权根内时作为工作目录，否则使用授权根；可配置默认输出目录或按次传 `output_dir`。默认在工作目录按源文件名建子目录。禁止目录穿越、设备路径和链接跳转。输入按项返回回执，重复提交应先查原记录。
 4. `records` 不传参数列出记录，传 `id` 取详情。`wait` 传 `id` 与可选的 `timeout_seconds`（1 至 30）；`timed_out` 仅代表等待到期。长任务可继续等待。`task` 的 `action` 支持 `pause`、`resume`、`cancel`、`retry`。主程序重启不假定在途请求成功，请查看记录再重试。
 5. `prompts` 的 `action` 支持 `list`、`select`、`create`、`update`、`sort`。`polish` 可指定 `prompt_id`，`cancel_polish` 停止规整。规整会将文本与提示词发送至所选模型。

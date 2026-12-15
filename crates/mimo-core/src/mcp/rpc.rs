@@ -168,7 +168,7 @@ impl Audit {
                 for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "output_dir", "polish"] {
                     if args.get(key).is_some() { self.fields.push(key); }
                 }
-                for key in ["base_url", "speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context", "sse"] {
+                for key in ["speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context", "sse"] {
                     if args["qwen"].get(key).is_some() { self.fields.push(key); }
                 }
                 for key in ["provider", "model"] {
@@ -256,11 +256,12 @@ mod tests {
         assert_eq!(reply["error"]["code"], -32602);
         assert!(!audit.record(Some(&reply)).to_string().contains("secret"));
         let call = request("tools/call", json!({"name":"configure", "arguments":{
-            "qwen":{"context":[{"user":"secret"}], "secret":"secret"}, "id":"secret"}}));
+            "qwen":{"context":[{"user":"secret"}], "base_url":"https://secret.example", "region":"cn-beijing", "workspace_id":"secret", "secret":"secret"}, "id":"secret"}}));
         let reply = state.route(call, true, &mut audit, |_, _| async { Some(Err("secret".into())) }).await.unwrap();
         let record = audit.record(Some(&reply));
         assert_eq!(record["settings_fields"], json!(["qwen", "context"]));
         assert!(!record.to_string().contains("secret"));
+        assert!(!record.to_string().contains("base_url"));
         assert!(task_id("mcp-1797270000000000-1"));
         assert!(task_id("01234567-89ab-4def-8123-456789abcdef"));
         assert!(!task_id("mcp-secret-1"));

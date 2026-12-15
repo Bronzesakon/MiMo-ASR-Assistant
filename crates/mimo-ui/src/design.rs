@@ -1,13 +1,29 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
+use std::sync::Mutex;
 
+// Layout tokens mirrored from the legacy Tauri/Vue stylesheet.
 pub const SIDEBAR: f32 = 280.0;
-pub const SIDEBAR_NARROW: f32 = 240.0;
-pub const TOOLBAR: f32 = 56.0;
-pub const STATUSBAR: f32 = 28.0;
-pub const CONTROL: f32 = 32.0;
-pub const SETTINGS_WIDTH: f32 = 640.0;
-pub const GAP: f32 = 10.0;
-pub const PAD: f32 = 18.0;
+pub const TOOLBAR: f32 = 48.0;
+pub const STATUSBAR: f32 = 26.0;
+pub const CONTROL: f32 = 36.0;
+pub const BUTTON_HEIGHT: f32 = 30.0;
+pub const ACTION_HEIGHT: f32 = 26.0;
+pub const SMALL_BUTTON_HEIGHT: f32 = 24.0;
+pub const GAP: f32 = 8.0;
+pub const PAD: f32 = 16.0;
+
+pub const SPACE_1: f32 = 4.0;
+pub const SPACE_2: f32 = 8.0;
+pub const SPACE_4: f32 = 16.0;
+pub const SPACE_6: f32 = 24.0;
+
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS_MD: u8 = 8;
+pub const RADIUS_LG: u8 = 12;
+
+pub const MOTION_FAST: f32 = 0.12;
+pub const MOTION_NORMAL: f32 = 0.20;
+pub const MOTION_SLOW: f32 = 0.25;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Theme { System, Light, Dark }
@@ -16,102 +32,212 @@ impl Theme {
     pub fn value(self) -> &'static str { match self { Self::Light => "light", Self::Dark => "dark", Self::System => "system" } }
 }
 
+/// Match the client background to the native Windows window colour so the
+/// OS title bar and egui surface remain visually continuous.
+#[cfg(windows)]
+fn windows_window_color(light: bool) -> Color32 {
+    // Windows 11 draws the native caption/window chrome at #F3F3F3 in light
+    // mode and #202020 in dark mode. Legacy GetSysColor(COLOR_WINDOW) returns
+    // pure white and does not reflect the immersive dark chrome colour.
+    if light {
+        Color32::from_rgb(0xf3, 0xf3, 0xf3)
+    } else {
+        Color32::from_rgb(0x20, 0x20, 0x20)
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_window_color(light: bool) -> Color32 {
+    if light { Color32::from_rgb(0xf3, 0xf3, 0xf3) } else { Color32::from_rgb(0x20, 0x20, 0x20) }
+}
+
+pub fn system_window_color(dark: bool) -> Color32 {
+    windows_window_color(!dark)
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub canvas: Color32, pub panel: Color32, pub panel_alt: Color32, pub hover: Color32,
-    pub text: Color32, pub muted: Color32, pub border: Color32,
-    pub accent: Color32, pub accent_hover: Color32, pub accent_soft: Color32, pub accent_text: Color32,
-    pub danger: Color32, pub success: Color32, pub warning: Color32,
+    pub base: Color32,
+    pub surface: Color32,
+    pub elevated: Color32,
+    pub overlay: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+    pub text: Color32,
+    pub text_secondary: Color32,
+    pub text_tertiary: Color32,
+    pub text_disabled: Color32,
+    pub border: Color32,
+    pub border_subtle: Color32,
+    pub border_strong: Color32,
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_muted: Color32,
+    pub success: Color32,
+    pub success_muted: Color32,
+    pub warning: Color32,
+    pub danger: Color32,
+    pub danger_muted: Color32,
+    // Compatibility aliases used by existing module code.
+    pub canvas: Color32,
 }
+
 impl Palette {
     pub fn dark() -> Self {
+        let base = system_window_color(true);
         Self {
-            canvas: Color32::from_rgb(15, 18, 23), panel: Color32::from_rgb(22, 26, 33), panel_alt: Color32::from_rgb(31, 37, 47),
-            hover: Color32::from_rgb(40, 48, 61), text: Color32::from_rgb(233, 237, 243), muted: Color32::from_rgb(166, 176, 190),
-            border: Color32::from_rgb(58, 67, 82), accent: Color32::from_rgb(43, 105, 196), accent_hover: Color32::from_rgb(73, 138, 228),
-            accent_soft: Color32::from_rgb(29, 50, 79), accent_text: Color32::from_rgb(126, 177, 255), danger: Color32::from_rgb(179, 59, 59),
-            success: Color32::from_rgb(116, 206, 149), warning: Color32::from_rgb(232, 174, 76),
+            base,
+            surface: base,
+            elevated: Color32::from_rgb(0x1f, 0x1f, 0x1f),
+            overlay: Color32::from_rgb(0x25, 0x25, 0x25),
+            hover: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            active: Color32::from_rgb(0x33, 0x33, 0x33),
+            text: Color32::from_rgb(0xed, 0xed, 0xec),
+            text_secondary: Color32::from_rgb(0xa1, 0xa1, 0xa0),
+            text_tertiary: Color32::from_rgb(0x6f, 0x6f, 0x6e),
+            text_disabled: Color32::from_rgb(0x4a, 0x4a, 0x49),
+            border: Color32::from_rgb(0x27, 0x27, 0x26),
+            border_subtle: Color32::from_rgb(0x1f, 0x1f, 0x1e),
+            border_strong: Color32::from_rgb(0x3a, 0x3a, 0x38),
+            accent: Color32::from_rgb(0x6e, 0x9e, 0xff),
+            accent_hover: Color32::from_rgb(0x85, 0xae, 0xff),
+            accent_muted: Color32::from_rgba_unmultiplied(110, 158, 255, 31),
+            success: Color32::from_rgb(0x5c, 0xb8, 0x5c),
+            success_muted: Color32::from_rgba_unmultiplied(92, 184, 92, 31),
+            warning: Color32::from_rgb(0xd4, 0xa8, 0x4b),
+            danger: Color32::from_rgb(0xd4, 0x5b, 0x5b),
+            danger_muted: Color32::from_rgba_unmultiplied(212, 91, 91, 31),
+            canvas: base,
         }
     }
+
     pub fn light() -> Self {
+        let base = system_window_color(false);
         Self {
-            canvas: Color32::from_rgb(243, 245, 248), panel: Color32::from_rgb(252, 253, 255), panel_alt: Color32::from_rgb(235, 239, 244),
-            hover: Color32::from_rgb(226, 232, 240), text: Color32::from_rgb(27, 32, 40), muted: Color32::from_rgb(82, 94, 110),
-            border: Color32::from_rgb(203, 211, 222), accent: Color32::from_rgb(37, 105, 208), accent_hover: Color32::from_rgb(24, 83, 174),
-            accent_soft: Color32::from_rgb(232, 240, 253), accent_text: Color32::from_rgb(37, 105, 208), danger: Color32::from_rgb(173, 47, 47),
-            success: Color32::from_rgb(29, 116, 67), warning: Color32::from_rgb(141, 89, 9),
+            base,
+            surface: base,
+            elevated: Color32::from_rgb(0xf5, 0xf5, 0xf4),
+            overlay: Color32::from_rgb(0xee, 0xee, 0xed),
+            hover: Color32::from_rgb(0xe8, 0xe8, 0xe7),
+            active: Color32::from_rgb(0xde, 0xde, 0xdd),
+            text: Color32::from_rgb(0x1a, 0x1a, 0x19),
+            text_secondary: Color32::from_rgb(0x6b, 0x6b, 0x6a),
+            text_tertiary: Color32::from_rgb(0x9c, 0x9c, 0x9b),
+            text_disabled: Color32::from_rgb(0xc4, 0xc4, 0xc3),
+            border: Color32::from_rgb(0xe4, 0xe4, 0xe3),
+            border_subtle: Color32::from_rgb(0xeb, 0xeb, 0xea),
+            border_strong: Color32::from_rgb(0xd0, 0xd0, 0xcf),
+            accent: Color32::from_rgb(0x25, 0x63, 0xeb),
+            accent_hover: Color32::from_rgb(0x3b, 0x82, 0xf6),
+            accent_muted: Color32::from_rgba_unmultiplied(37, 99, 235, 20),
+            success: Color32::from_rgb(0x16, 0x9c, 0x47),
+            success_muted: Color32::from_rgba_unmultiplied(22, 163, 74, 20),
+            warning: Color32::from_rgb(0xca, 0x8a, 0x04),
+            danger: Color32::from_rgb(0xdc, 0x26, 0x26),
+            danger_muted: Color32::from_rgba_unmultiplied(220, 38, 38, 20),
+            canvas: base,
         }
+    }
+
+    pub fn themed(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
     }
 }
 
 pub fn current_palette(ui: &egui::Ui) -> Palette {
-    if ui.visuals().dark_mode { Palette::dark() } else { Palette::light() }
+    Palette::themed(ui.visuals().dark_mode)
 }
 
-pub fn sidebar_width(width: f32) -> f32 {
-    if width < 1100.0 { SIDEBAR_NARROW } else { SIDEBAR }
+pub fn sidebar_width(_width: f32) -> f32 {
+    SIDEBAR
 }
 
-// Set both theme styles once; the native system-theme event switches between them.
+static INSTALLED: Mutex<Option<([u8; 4], [u8; 4])>> = Mutex::new(None);
+
+fn style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
+    ctx.style_mut_of(theme, |style| {
+        let mut visuals = if theme == egui::Theme::Dark { Visuals::dark() } else { Visuals::light() };
+        visuals.override_text_color = Some(p.text);
+        visuals.weak_text_color = Some(p.text_secondary);
+        visuals.widgets.noninteractive.bg_fill = p.surface;
+        visuals.widgets.noninteractive.weak_bg_fill = p.surface;
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.widgets.inactive.bg_fill = p.elevated;
+        visuals.widgets.inactive.weak_bg_fill = p.elevated;
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.widgets.hovered.bg_fill = p.hover;
+        visuals.widgets.hovered.weak_bg_fill = p.hover;
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.widgets.active.bg_fill = p.active;
+        visuals.widgets.active.weak_bg_fill = p.active;
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.border_strong);
+        visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.widgets.open.bg_fill = p.surface;
+        visuals.widgets.open.weak_bg_fill = p.elevated;
+        visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent);
+        visuals.widgets.open.corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.selection.bg_fill = p.accent_muted;
+        visuals.selection.stroke = Stroke::new(1.0, p.accent);
+        visuals.hyperlink_color = p.accent;
+        visuals.faint_bg_color = p.elevated;
+        visuals.extreme_bg_color = p.elevated;
+        visuals.text_edit_bg_color = Some(p.elevated);
+        visuals.warn_fg_color = p.warning;
+        visuals.error_fg_color = p.danger;
+        visuals.window_fill = p.surface;
+        visuals.window_stroke = Stroke::new(1.0, p.border);
+        visuals.panel_fill = p.canvas;
+        visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
+        visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
+        visuals.widgets.inactive.expansion = 0.0;
+        visuals.widgets.hovered.expansion = 0.0;
+        visuals.widgets.active.expansion = 0.0;
+        style.visuals = visuals;
+        style.animation_time = MOTION_NORMAL;
+        style.spacing.item_spacing = egui::vec2(GAP, GAP);
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        style.spacing.interact_size.y = CONTROL;
+        style.spacing.text_edit_width = 360.0;
+        style.spacing.window_margin = egui::Margin::same(PAD as i8);
+        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+        style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+        style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
+    });
+}
+
+fn sig(color: Color32) -> [u8; 4] {
+    [color.r(), color.g(), color.b(), color.a()]
+}
+
 pub fn install(ctx: &egui::Context) {
-    for (theme, p) in [(egui::Theme::Dark, Palette::dark()), (egui::Theme::Light, Palette::light())] {
-        ctx.style_mut_of(theme, |style| {
-            let mut visuals = if theme == egui::Theme::Dark { Visuals::dark() } else { Visuals::light() };
-            visuals.override_text_color = Some(p.text);
-            visuals.weak_text_color = Some(p.muted);
-            visuals.widgets.noninteractive.weak_bg_fill = p.panel;
-            visuals.widgets.noninteractive.bg_fill = p.panel;
-            visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-            visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-            visuals.widgets.inactive.weak_bg_fill = p.panel_alt;
-            visuals.widgets.inactive.bg_fill = p.panel_alt;
-            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-            visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
-            visuals.widgets.hovered.weak_bg_fill = p.hover;
-            visuals.widgets.hovered.bg_fill = p.hover;
-            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
-            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent_hover);
-            visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
-            visuals.widgets.active.weak_bg_fill = p.accent;
-            visuals.widgets.active.bg_fill = p.accent;
-            visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-            visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
-            visuals.widgets.active.corner_radius = CornerRadius::same(7);
-            visuals.widgets.open.weak_bg_fill = p.panel_alt;
-            visuals.widgets.open.bg_fill = p.panel;
-            visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
-            visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent_hover);
-            visuals.widgets.open.corner_radius = CornerRadius::same(7);
-            visuals.selection.bg_fill = p.accent;
-            visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-            visuals.hyperlink_color = p.accent_text;
-            visuals.faint_bg_color = p.panel_alt;
-            visuals.extreme_bg_color = p.panel;
-            visuals.text_edit_bg_color = Some(p.panel);
-            visuals.warn_fg_color = p.warning;
-            visuals.error_fg_color = if theme == egui::Theme::Dark { Color32::from_rgb(255, 145, 145) } else { p.danger };
-            visuals.window_fill = p.panel;
-            visuals.window_stroke = Stroke::new(1.0, p.border);
-            visuals.panel_fill = p.canvas;
-            visuals.window_corner_radius = CornerRadius::same(10);
-            visuals.menu_corner_radius = CornerRadius::same(8);
-            style.visuals = visuals;
-            style.spacing.item_spacing = egui::vec2(GAP, GAP);
-            style.spacing.button_padding = egui::vec2(14.0, 6.0);
-            style.spacing.interact_size.y = CONTROL;
-            style.spacing.window_margin = egui::Margin::same(PAD as i8);
-            style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-            style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-            style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
-            style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
-        });
+    style(ctx, egui::Theme::Dark, Palette::dark());
+    style(ctx, egui::Theme::Light, Palette::light());
+    let signature = (sig(system_window_color(true)), sig(system_window_color(false)));
+    *INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signature);
+}
+
+fn refresh_system_colors(ctx: &egui::Context) {
+    let signature = (sig(system_window_color(true)), sig(system_window_color(false)));
+    let mut slot = INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.map(|value| value != signature).unwrap_or(true) {
+        style(ctx, egui::Theme::Dark, Palette::dark());
+        style(ctx, egui::Theme::Light, Palette::light());
+        *slot = Some(signature);
     }
 }
 
 pub fn apply(ctx: &egui::Context, theme: Theme) {
     ctx.set_theme(match theme { Theme::System => egui::ThemePreference::System, Theme::Light => egui::ThemePreference::Light, Theme::Dark => egui::ThemePreference::Dark });
+    refresh_system_colors(ctx);
 }
 
 #[cfg(test)]
@@ -125,21 +251,17 @@ mod tests {
     #[test]
     fn accessible_text_in_both_themes() {
         for p in [Palette::dark(), Palette::light()] {
-            assert!(contrast(p.text, p.panel) >= 4.5);
-            assert!(contrast(p.text, p.accent_soft) >= 4.5);
-            assert!(contrast(p.muted, p.canvas) >= 4.5);
-            assert!(contrast(p.muted, p.panel) >= 4.5);
-            assert!(contrast(p.muted, p.panel_alt) >= 4.5);
-            assert!(contrast(p.accent_text, p.panel) >= 4.5);
-            assert!(contrast(p.accent_text, p.accent_soft) >= 4.5);
-            assert!(contrast(Color32::WHITE, p.accent) >= 4.5);
-            assert!(contrast(Color32::WHITE, p.danger) >= 4.5);
+            assert!(contrast(p.text, p.surface) >= 7.0);
+            assert!(contrast(p.text, p.base) >= 7.0);
+            assert!(contrast(p.text_secondary, p.surface) >= 4.5);
+            assert!(contrast(p.accent, p.surface) >= 4.5);
+            assert!(contrast(p.accent, p.elevated) >= 4.5);
+            assert!(contrast(p.danger, p.surface) >= 3.0);
+            assert!(contrast(p.success, p.surface) >= 3.0);
         }
     }
     #[test]
-    fn compact_sidebar_keeps_workspace_usable() {
-        assert_eq!(sidebar_width(960.0),240.0);
-        assert_eq!(sidebar_width(1200.0),280.0);
-        for w in [960.0,1200.0,1920.0,3840.0] { assert!(w-sidebar_width(w)>=700.0); }
+    fn fixed_sidebar_keeps_workspace_usable() {
+        for w in [960.0, 1200.0, 1920.0, 3840.0] { assert_eq!(sidebar_width(w), 280.0); assert!(w - sidebar_width(w) >= 680.0); }
     }
 }

@@ -17,10 +17,10 @@ pub const LANGUAGES: &[&str] = &[
     "dv", "as", "kmr", "tig", "fy", "ba", "be", "tt", "ia", "mhr", "tok",
 ];
 const MODEL: &str = "qwen-audio-3.1-asr-flash";
-const ORIGIN: &str = "https://maas.qianwenaiapi.com";
 pub const BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
-const COMPATIBLE_BASE_URL: &str = "https://maas.qianwenaiapi.com/compatible-mode/v1";
-const PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
+pub const ENDPOINT: &str =
+    "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
+pub const CHAT_BASE_URL: &str = "https://maas.qianwenaiapi.com/compatible-mode/v1";
 pub(crate) const MAX_SECONDS: u32 = 300;
 pub(crate) const OVERLAP: u32 = 1;
 // 16 kHz 单声道 PCM16 的 5 分钟数据加头部余量，严于文件上限；并非网关限制。
@@ -37,14 +37,6 @@ pub struct Context {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct Options {
-    // 旧版 Rust 设置文件可能含这两个字段；保留用于反序列化和忽略，不再参与地址解析。
-    #[serde(skip_serializing)]
-    #[doc(hidden)]
-    pub region: String,
-    #[serde(skip_serializing)]
-    #[doc(hidden)]
-    pub workspace_id: String,
-    pub base_url: String,
     pub speaker_diarization_enabled: bool,
     pub keep_dialect: bool,
     pub language_hints: Vec<String>,
@@ -57,60 +49,22 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            region: String::new(), workspace_id: String::new(), base_url: String::new(),
             speaker_diarization_enabled: false, keep_dialect: false, language_hints: vec![],
             vocabulary: BTreeMap::new(), vocabulary_id: String::new(), context: vec![], sse: true,
         }
     }
 }
 
-fn is_legacy_official_base_url(value: &str) -> bool {
-    let raw = value.trim().trim_end_matches('/');
-    let Some(rest) = raw.strip_prefix("https://") else { return false };
-    let split = rest.find('/').unwrap_or(rest.len());
-    let (host, path) = rest.split_at(split);
-    let Some((workspace, region_host)) = host.split_once('.') else { return false };
-    if workspace.is_empty() || workspace.contains('.') { return false; }
-    if !matches!(region_host, "cn-beijing.maas.aliyuncs.com" | "ap-southeast-1.maas.aliyuncs.com") { return false; }
-    matches!(path, "" | "/api/v1" | PATH)
-}
-
 impl Options {
-    /// 旧版设置里的地域/工作空间不再进入地址；旧官方地址归一为空，改用当前官方 Base URL。
-    pub(crate) fn normalize_legacy(&mut self) {
-        self.region.clear();
-        self.workspace_id.clear();
-        if is_legacy_official_base_url(&self.base_url) {
-            self.base_url.clear();
-        }
-    }
-
-    fn validate_base_url(&self) -> Result<(), String> {
-        let err = "Flash 地址须为官方 HTTPS 地址 https://maas.qianwenaiapi.com/api/v1";
-        let raw = self.base_url.trim().trim_end_matches('/');
-        if raw.is_empty() {
-            return Ok(());
-        }
-        let rest = raw.strip_prefix(ORIGIN).ok_or(err)?;
-        if rest.is_empty() || rest == "/api/v1" || rest == PATH {
-            Ok(())
-        } else {
-            Err(err.into())
-        }
-    }
-
     pub(crate) fn endpoint(&self) -> Result<String, String> {
-        self.validate_base_url()?;
-        Ok(format!("{ORIGIN}{PATH}"))
+        Ok(ENDPOINT.into())
     }
 
     pub(crate) fn chat_base_url(&self) -> Result<String, String> {
-        self.validate_base_url()?;
-        Ok(COMPATIBLE_BASE_URL.into())
+        Ok(CHAT_BASE_URL.into())
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_base_url()?;
         if self.speaker_diarization_enabled && (self.keep_dialect || !self.language_hints.is_empty()) {
             return Err("分离说话人时不能设置保留方言或语种提示".into());
         }

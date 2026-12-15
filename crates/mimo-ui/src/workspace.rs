@@ -1,10 +1,25 @@
-use crate::{components, design, markdown::MarkdownView};
-use eframe::egui::{self, RichText};
-use mimo_core::{TaskDetail, TaskStatus};
+use crate::{
+    components,
+    design::{self, Palette},
+    markdown::MarkdownView,
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, UiBuilder, Vec2,
+};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use mimo_core::{TaskDetail, TaskSource, TaskStatus};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskAction { Pause, Resume, Retry, Cancel }
+pub enum TaskAction {
+    Pause,
+    Resume,
+    Retry,
+    Cancel,
+}
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Import,
@@ -15,85 +30,6 @@ pub enum Action {
     Remove,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Original,
-    Polished,
-    Timeline,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
-    Retry,
-    Remove,
-}
-
-struct TextPane {
-    markdown: MarkdownView,
-    formatted: bool,
-    follow: bool,
-    bottom: bool,
-}
-
-impl Default for TextPane {
-    fn default() -> Self {
-        Self { markdown: MarkdownView::default(), formatted: true, follow: true, bottom: false }
-    }
-}
-
-impl TextPane {
-    fn show(&mut self, ui: &mut egui::Ui, file: &str, field: &'static str, title: &str, text: &str) {
-        let p = design::current_palette(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).strong().size(13.5));
-            if components::tab(ui, self.formatted, "Markdown").clicked() {
-                self.formatted = true;
-            }
-            if components::tab(ui, !self.formatted, "纯文本").clicked() {
-                self.formatted = false;
-            }
-            if !self.follow && ui.small_button("回到底部").clicked() {
-                self.follow = true;
-                self.bottom = true;
-            }
-        });
-        self.markdown.update(text);
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt(("workspace-text", file, field))
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.follow);
-        if std::mem::take(&mut self.bottom) {
-            scroll = scroll.vertical_scroll_offset(f32::MAX);
-        }
-        let result = scroll.show_viewport(ui, |ui, viewport| {
-            if text.is_empty() {
-                ui.add_space(24.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(if field == "text" { "转写结果将在这里显示" } else { "规整结果将在这里显示" }).size(13.0).color(p.muted));
-                });
-            } else {
-                self.markdown.show_viewport(ui, viewport, self.formatted, text);
-            }
-        });
-        self.follow = near_bottom(result.content_size.y, result.inner_rect.height(), result.state.clamped_offset().y);
-    }
-}
-
-fn near_bottom(content: f32, visible: f32, offset: f32) -> bool {
-    content - visible - offset <= 28.0
-}
-
-#[derive(Default)]
-pub struct Workspace {
-    file: String,
-    original: TextPane,
-    polished: TextPane,
-    tab: Tab,
-    single: bool,
-    confirmation: Option<Confirmation>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct Controls {
     primary: Option<(&'static str, Action)>,
@@ -102,6 +38,7 @@ struct Controls {
     polish: bool,
 }
 
+#[allow(dead_code)]
 fn controls(status: TaskStatus, has_text: bool, pending: bool) -> Controls {
     if pending {
         return Controls { primary: None, cancel: None, retry: false, polish: false };
@@ -121,225 +58,453 @@ fn controls(status: TaskStatus, has_text: bool, pending: bool) -> Controls {
     Controls { primary, cancel, retry: idle && has_text, polish: idle && has_text }
 }
 
-fn status_label(status: TaskStatus) -> &'static str {
+const SCROLL_LEAVE_GAP: f32 = 60.0;
+const SCROLL_RETURN_GAP: f32 = 8.0;
+const PATHS_ROW_HEIGHT: f32 = 36.0;
+const PATHS_LINE_HEIGHT: f32 = 20.4;
+
+fn update_follow(follow: &mut bool, content: f32, visible: f32, offset: f32) {
+    let gap = content - visible - offset;
+    if *follow {
+        if gap > SCROLL_LEAVE_GAP {
+            *follow = false;
+        }
+    } else if gap < SCROLL_RETURN_GAP {
+        *follow = true;
+    }
+}
+
+fn word_count(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let han = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c);
+    let chinese = text.chars().filter(|c| han(*c)).count();
+    let mut words = 0usize;
+    let mut in_word = false;
+    for c in text.chars() {
+        if han(c) || c.is_whitespace() {
+            if in_word {
+                words += 1;
+                in_word = false;
+            }
+        } else {
+            in_word = true;
+        }
+    }
+    if in_word {
+        words += 1;
+    }
+    chinese + words
+}
+
+fn needs_markdown(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.contains("**") {
+        return true;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for (index, &c) in chars.iter().enumerate() {
+        if matches!(c, '#' | '`' | '~' | '|' | '\\') {
+            return true;
+        }
+        if matches!(c, '-' | '_' | '*' | '+' | '>') && (index == 0 || chars[index - 1].is_whitespace()) {
+            return true;
+        }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let bytes = trimmed.as_bytes();
+        let digits = bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits > 0
+            && bytes.get(digits).is_some_and(|byte| matches!(*byte, b'.' | b')'))
+            && bytes.get(digits + 1).is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn empty_hint(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Waiting => "待转写", TaskStatus::Queued => "排队中", TaskStatus::Processing => "处理中",
-        TaskStatus::Transcribing => "转写中", TaskStatus::Pausing => "暂停中", TaskStatus::Paused => "已暂停",
-        TaskStatus::Polishing => "规整中", TaskStatus::Completed => "已完成", TaskStatus::Failed => "失败",
-        TaskStatus::Cancelled => "已取消", TaskStatus::Cancelling => "取消中",
+        TaskStatus::Waiting => "等待转写",
+        TaskStatus::Queued => "正在排队",
+        TaskStatus::Processing => "音频处理中...",
+        TaskStatus::Transcribing => "正在转写...",
+        TaskStatus::Pausing => "暂停中...",
+        TaskStatus::Paused => "已暂停",
+        TaskStatus::Polishing => "正在规整...",
+        TaskStatus::Cancelling => "正在取消...",
+        TaskStatus::Completed => "转写结果将在这里显示",
+        TaskStatus::Failed => "转写失败",
+        TaskStatus::Cancelled => "已取消",
     }
 }
 
-fn time(ms: u64) -> String {
-    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+fn with_opacity(color: Color32, opacity: f32) -> Color32 {
+    let alpha = (color.a() as f32 * opacity.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-fn range(start: Option<u64>, end: Option<u64>) -> String {
-    match (start, end) {
-        (Some(start), Some(end)) => format!("{} - {}", time(start), time(end)),
-        (Some(start), None) => format!("{} - 未提供", time(start)),
-        _ => "未提供时间".into(),
+struct TextPane {
+    markdown: MarkdownView,
+    follow: bool,
+    bottom: bool,
+    last_len: usize,
+    copied_until: Option<f64>,
+}
+
+impl Default for TextPane {
+    fn default() -> Self {
+        Self {
+            markdown: MarkdownView::default(),
+            follow: true,
+            bottom: true,
+            last_len: usize::MAX,
+            copied_until: None,
+        }
     }
+}
+
+#[derive(Default)]
+pub struct Workspace {
+    file: String,
+    original: TextPane,
+    polished: TextPane,
+    paths_open: bool,
+    empty_since: Option<f64>,
 }
 
 impl Workspace {
     pub fn show(&mut self, ui: &mut egui::Ui, record: Option<&TaskDetail>, pending: bool) -> Vec<Action> {
-        let mut actions = Vec::new();
-        let Some(record) = record.filter(|record| !record.summary.id.is_empty()) else {
-            self.confirmation = None;
-            components::empty(ui, "选择一份录音", "从文件列表选择记录，查看原文、规整稿与时间轴，或导入新的音视频文件。", |ui| {
-                if components::primary(ui, "导入文件").clicked() {
-                    actions.push(Action::Import);
-                }
-            });
-            return actions;
-        };
+        let _ = pending;
+        let palette = design::current_palette(ui);
+        let available = ui.available_size();
+        let size = Vec2::new(available.x.max(0.0), available.y.max(0.0));
+        egui::Frame::new().fill(palette.base).show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+            if let Some(record) = record.filter(|record| !record.summary.id.is_empty()) {
+                self.show_record(ui, area, record, palette);
+            } else {
+                self.show_empty(ui, area, palette);
+            }
+        });
+        Vec::new()
+    }
+
+    fn show_empty(&mut self, ui: &mut egui::Ui, area: Rect, palette: Palette) {
+        if !self.file.is_empty() {
+            self.file.clear();
+            self.original = TextPane::default();
+            self.polished = TextPane::default();
+            self.paths_open = false;
+        }
+        let now = ui.ctx().input(|input| input.time);
+        let start = *self.empty_since.get_or_insert(now);
+        let duration = design::MOTION_SLOW * 2.0;
+        let elapsed = (now - start) as f32;
+        let progress = (elapsed / duration).clamp(0.0, 1.0);
+        let eased = egui::emath::easing::cubic_out(progress);
+        if progress < 1.0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        let offset_y = (1.0 - eased) * 8.0;
+        let icon_color = with_opacity(palette.text_disabled, 0.5 * eased);
+        let text_color = with_opacity(palette.text_disabled, eased);
+        let content_height = 32.0 + 12.0 + 16.0;
+        let center = area.center();
+        let top = center.y - content_height / 2.0 + offset_y;
+        let icon_rect = Rect::from_center_size(Pos2::new(center.x, top + 16.0), Vec2::splat(32.0));
+        paint_document_icon(ui.painter(), icon_rect, icon_color);
+        ui.painter().text(
+            Pos2::new(center.x, top + 32.0 + 12.0 + 8.0),
+            Align2::CENTER_CENTER,
+            "转写结果将在此显示",
+            FontId::proportional(13.0),
+            text_color,
+        );
+    }
+
+    fn show_record(&mut self, ui: &mut egui::Ui, area: Rect, record: &TaskDetail, palette: Palette) {
+        self.empty_since = None;
         let file = record.summary.id.as_str();
         if self.file != file {
             self.file.clear();
             self.file.push_str(file);
             self.original = TextPane::default();
             self.polished = TextPane::default();
-            self.tab = Tab::Original;
-            self.confirmation = None;
+            self.paths_open = false;
         }
-        ui.set_min_width(0.0);
-        ui.set_max_width(ui.available_width());
         let text = record.text.as_deref().unwrap_or_default();
         let polished = record.polished_text.as_deref().unwrap_or_default();
         let status = record.summary.status.unwrap_or(TaskStatus::Waiting);
-        let state = controls(status, !text.is_empty(), pending);
-        let p = design::current_palette(ui);
-        ui.add_space(2.0);
-        ui.add(egui::Label::new(RichText::new(record.summary.name.as_deref().unwrap_or("未命名文件")).size(21.0).strong()).truncate());
-        ui.horizontal_wrapped(|ui| {
-            components::status(ui, status_label(status), components::task_status_color(&p, status));
-            if record.summary.duration_ms > 0 {
-                ui.label(RichText::new(time(record.summary.duration_ms)).size(12.0).color(p.muted));
-            } else {
-                ui.label(RichText::new("时长未提供").size(12.0).color(p.muted));
-            }
-            let model = record.summary.model.as_str();
-            if !model.is_empty() { ui.add(egui::Label::new(RichText::new(model).size(12.0).color(p.muted)).wrap()); }
-            if pending { ui.spinner(); }
-        });
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            if let Some((label, action)) = state.primary {
-                if components::primary(ui, label).clicked() { actions.push(action); }
-            }
-            if state.polish && components::secondary(ui, if polished.is_empty() { "规整文稿" } else { "重新规整" }).clicked() {
-                actions.push(Action::Polish);
-            }
-            if let Some(action) = state.cancel {
-                if components::secondary(ui, if action == Action::CancelPolish { "取消规整" } else { "取消任务" }).clicked() { actions.push(action); }
-            }
-            if !text.is_empty() && components::secondary(ui, "复制原文").clicked() { ui.ctx().copy_text(text.to_owned()); }
-            if !polished.is_empty() && components::secondary(ui, "复制规整稿").clicked() { ui.ctx().copy_text(polished.to_owned()); }
-            ui.menu_button("导出", |ui| {
-                for (field, label, available) in [("text", "原文", !text.is_empty()), ("polished_text", "规整稿", !polished.is_empty())] {
-                    for (format, suffix) in [("txt", "TXT"), ("md", "Markdown")] {
-                        if ui.add_enabled(available, egui::Button::new(format!("{label} · {suffix}"))).clicked() {
-                            actions.push(Action::Export(format, field));
-                            ui.close();
-                        }
-                    }
-                }
-                ui.separator();
-                if ui.button("完整记录 · JSON").clicked() { actions.push(Action::Export("json", "")); ui.close(); }
-            });
-            ui.menu_button("更多", |ui| {
-                if ui.add_enabled(state.retry, egui::Button::new("重新转写…")).clicked() {
-                    self.confirmation = Some(Confirmation::Retry);
-                    ui.close();
-                }
-                if ui.add_enabled(!pending, egui::Button::new("移除记录…")).clicked() {
-                    self.confirmation = Some(Confirmation::Remove);
-                    ui.close();
-                }
-            });
-        });
-        if matches!(status, TaskStatus::Processing | TaskStatus::Transcribing | TaskStatus::Pausing) {
-            if let Some(progress) = record.summary.progress {
-                ui.add_space(2.0);
-                ui.add(egui::ProgressBar::new((progress as f32 / 100.0).clamp(0.0, 1.0)).desired_height(4.0).fill(p.accent).show_percentage());
-            }
-        }
-        if let Some(error) = record.summary.error.as_deref().filter(|error| !error.is_empty()) {
-            ui.add_space(2.0);
-            let background = egui::Color32::from_rgba_unmultiplied(p.danger.r(), p.danger.g(), p.danger.b(), 26);
-            egui::Frame::new().fill(background).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap());
-            });
-        }
-        ui.add_space(4.0);
-        ui.separator();
-        let has_polished = !polished.is_empty() || status == TaskStatus::Polishing;
-        let narrow = components::is_narrow(ui);
-        ui.horizontal_wrapped(|ui| {
-            if components::tab(ui, self.tab == Tab::Original, "原文").clicked() { self.tab = Tab::Original; }
-            let polished_clicked = ui.add_enabled_ui(has_polished, |ui| components::tab(ui, self.tab == Tab::Polished, "规整稿")).inner.clicked();
-            if polished_clicked { self.tab = Tab::Polished; }
-            if components::tab(ui, self.tab == Tab::Timeline, "时间轴").clicked() { self.tab = Tab::Timeline; }
-            if has_polished && !narrow {
-                ui.add_space(4.0);
-                if components::tab(ui, !self.single, "对照").clicked() { self.single = false; }
-                if components::tab(ui, self.single, "单栏").clicked() { self.single = true; }
-            }
-        });
-        if self.tab == Tab::Polished && !has_polished { self.tab = Tab::Original; }
-        if self.tab == Tab::Timeline {
-            timeline(ui, file, record);
-        } else if has_polished && !narrow && !self.single {
-            ui.columns(2, |cols| {
-                self.original.show(&mut cols[0], file, "text", "转写原文", text);
-                self.polished.show(&mut cols[1], file, "polished_text", "规整文稿", polished);
-            });
-        } else if self.tab == Tab::Polished {
-            self.polished.show(ui, file, "polished_text", "规整文稿", polished);
+        let dual = !text.is_empty() && (!polished.is_empty() || status == TaskStatus::Polishing);
+        let paths = record.summary.paths.as_slice();
+        let footer_height = if paths.is_empty() {
+            0.0
         } else {
-            self.original.show(ui, file, "text", "转写原文", text);
+            paths_footer_height(ui, area, paths, self.paths_open, palette)
+        };
+        let main_bottom = (area.bottom() - footer_height).max(area.top());
+        let main = Rect::from_min_max(area.min, Pos2::new(area.right(), main_bottom));
+        if dual {
+            let panel_width = ((main.width() - 1.0) / 2.0).max(0.0);
+            let left = Rect::from_min_max(main.min, Pos2::new(main.left() + panel_width, main.bottom()));
+            let divider = Rect::from_min_max(
+                Pos2::new(left.right(), main.top()),
+                Pos2::new((left.right() + 1.0).min(main.right()), main.bottom()),
+            );
+            let right = Rect::from_min_max(Pos2::new(divider.right(), main.top()), main.max);
+            ui.painter().rect_filled(divider, CornerRadius::ZERO, palette.border_subtle);
+            show_panel(ui, left, &mut self.original, file, "text", "转写原文", text, "等待转写完成", palette);
+            show_panel(ui, right, &mut self.polished, file, "polished_text", "AI 规整", polished, "等待转写完成", palette);
+        } else {
+            show_panel(ui, main, &mut self.original, file, "text", "转写结果", text, empty_hint(status), palette);
         }
-        if let Some(confirmation) = self.confirmation {
-            let allowed = !pending && (confirmation == Confirmation::Remove || state.retry);
-            let response = egui::Modal::new(egui::Id::unique(("workspace-confirm", file))).show(ui.ctx(), |ui| {
-                ui.set_max_width(400.0);
-                ui.heading(if confirmation == Confirmation::Retry { "重新转写这份录音？" } else { "移除这条记录？" });
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(if confirmation == Confirmation::Retry {
-                    "现有转写原文、规整稿和时间轴将被覆盖。建议先导出需要保留的结果。"
-                } else {
-                    "记录将从列表移除，进行中的任务会取消。磁盘上的源音视频文件不会删除。"
-                }).wrap());
-                ui.add_space(8.0);
-                let mut result = None;
-                ui.horizontal(|ui| {
-                    if components::secondary(ui, "保留").clicked() { result = Some(false); }
-                    if confirmation == Confirmation::Retry {
-                        if ui.add_enabled_ui(allowed, |ui| components::primary(ui, "覆盖并重新转写")).inner.clicked() { result = Some(true); }
-                    } else if ui.add_enabled_ui(allowed, |ui| components::danger(ui, "移除记录")).inner.clicked() {
-                        result = Some(true);
-                    }
-                });
-                result
-            });
-            if response.inner == Some(true) {
-                actions.push(if confirmation == Confirmation::Retry { Action::Task(TaskAction::Retry) } else { Action::Remove });
-                self.confirmation = None;
-            } else if response.inner == Some(false) || response.should_close() || !allowed {
-                self.confirmation = None;
-            }
+        if !paths.is_empty() {
+            let footer = Rect::from_min_max(Pos2::new(area.left(), main_bottom), area.max);
+            show_paths(ui, footer, file, paths, record.summary.source, &mut self.paths_open, palette);
         }
-        actions
     }
 }
 
-fn timeline(ui: &mut egui::Ui, file: &str, record: &TaskDetail) {
-    egui::ScrollArea::vertical().id_salt(("workspace-timeline", file)).auto_shrink([false, false]).show(ui, |ui| {
-        let usage = &record.usage;
-        ui.horizontal_wrapped(|ui| {
-            for (label, value) in [
-                ("计费秒数", usage.duration.map(|value| value.to_string())),
-                ("输入 tokens", usage.input_tokens.map(|value| value.to_string())),
-                ("输出 tokens", usage.output_tokens.map(|value| value.to_string())),
-                ("总 tokens", usage.total_tokens.map(|value| value.to_string())),
-            ] {
-                if let Some(value) = value { ui.weak(format!("{label} {value}")); }
+fn paint_document_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let scale = (rect.width() / 32.0).max(0.01);
+    let min = rect.min;
+    let point = |x: f32, y: f32| Pos2::new(min.x + x * scale, min.y + y * scale);
+    let document = Rect::from_min_max(point(3.0, 3.0), point(29.0, 29.0));
+    painter.rect_stroke(
+        document,
+        CornerRadius::same((4.0 * scale).round() as u8),
+        Stroke::new(1.5 * scale, color),
+        StrokeKind::Inside,
+    );
+    let line = Stroke::new(1.2 * scale, color);
+    painter.line_segment([point(10.0, 12.0), point(22.0, 12.0)], line);
+    painter.line_segment([point(10.0, 16.0), point(18.0, 16.0)], line);
+    painter.line_segment([point(10.0, 20.0), point(20.0, 20.0)], line);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_panel(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    pane: &mut TextPane,
+    file: &str,
+    field: &'static str,
+    title: &'static str,
+    text: &str,
+    empty_hint: &str,
+    palette: Palette,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let header_height = rect.height().min(36.0);
+    let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_height));
+    let body_rect = Rect::from_min_max(Pos2::new(rect.left(), header_rect.bottom()), rect.max);
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, palette.surface);
+    ui.painter().hline(
+        header_rect.x_range(),
+        header_rect.bottom() - 0.5,
+        Stroke::new(1.0, palette.border),
+    );
+    let left = header_rect.left() + 16.0;
+    let right = (header_rect.right() - 16.0).max(left);
+    let header_inner = Rect::from_min_max(
+        Pos2::new(left, header_rect.top()),
+        Pos2::new(right, header_rect.bottom()),
+    );
+    let mut header = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("ws-header", file, field))
+            .max_rect(header_inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    header.spacing_mut().item_spacing = Vec2::new(12.0, 0.0);
+    header.label(RichText::new(title).size(11.0).strong().color(palette.text_tertiary));
+    let count = word_count(text);
+    if count > 0 {
+        header.label(RichText::new(format!("{count} 字")).monospace().size(10.0).color(palette.text_disabled));
+    }
+    let now = ui.ctx().input(|input| input.time);
+    if let Some(until) = pane.copied_until {
+        if now >= until {
+            pane.copied_until = None;
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64((until - now).max(0.0)));
+        }
+    }
+    header.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+        if !text.is_empty()
+            && !pane.follow
+            && components::ws_icon_button(ui, components::Icon::ArrowDown).clicked()
+        {
+            pane.follow = true;
+            pane.bottom = true;
+        }
+        if !text.is_empty() {
+            let copied = pane.copied_until.is_some_and(|until| now < until);
+            if components::ws_button(ui, if copied { "已复制" } else { "复制" }, copied).clicked() {
+                ui.ctx().copy_text(text.to_owned());
+                pane.copied_until = Some(now + 1.5);
+                ui.ctx().request_repaint();
             }
-        });
-        if record.chunks.is_empty() { ui.weak("此记录尚未提供句词时间轴"); return; }
-        ui.weak("说话人编号仅在各自分片内有效。句词显示服务返回的毫秒时间，不补算缺失时间。");
-        for (position, chunk) in record.chunks.iter().enumerate() {
-            let title = format!("分片 {} · {}", chunk.index, range(Some(chunk.start_ms), Some(chunk.end_ms)));
-            egui::CollapsingHeader::new(title).id_salt((file, "chunk", position)).default_open(true).show(ui, |ui| {
-                for (key, sentence) in chunk.sentences.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(range(Some(sentence.begin_time), sentence.end_time));
-                        if let Some(speaker) = sentence.speaker_id { ui.strong(format!("说话人 {speaker}")); }
-                    });
-                    ui.add(egui::Label::new(sentence.text.as_str()).wrap().selectable(true));
-                    if !sentence.words.is_empty() {
-                        egui::CollapsingHeader::new("词级时间").id_salt((file, position, key)).show(ui, |ui| {
-                            for word in &sentence.words {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.weak(range(word.begin_time, word.end_time));
-                                    if let Some(speaker) = word.speaker_id { ui.label(format!("说话人 {speaker}")); }
-                                    ui.add(egui::Label::new(format!("{}{}", word.text, word.punctuation)).wrap().selectable(true));
-                                });
-                            }
-                        });
-                    }
-                    ui.add_space(6.0);
-                }
-            });
         }
     });
+    pane.markdown.update(text);
+    if text.is_empty() {
+        pane.follow = true;
+        pane.bottom = false;
+        pane.last_len = 0;
+        pane.copied_until = None;
+        ui.painter().text(
+            body_rect.center(),
+            Align2::CENTER_CENTER,
+            empty_hint,
+            FontId::proportional(13.0),
+            palette.text_disabled,
+        );
+        return;
+    }
+    let formatted = needs_markdown(text);
+    pane.last_len = text.len();
+    let scroll_to_bottom = std::mem::take(&mut pane.bottom);
+    let mut body_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("ws-body", file, field))
+            .max_rect(body_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt(("workspace-text", file, field))
+        .auto_shrink([false, false])
+        .content_margin(Margin::symmetric(24, 20))
+        .stick_to_bottom(pane.follow)
+        .animated(false);
+    let result = {
+        let markdown = &mut pane.markdown;
+        scroll.show_viewport(&mut body_ui, |ui, viewport| {
+            markdown.show_viewport(ui, viewport, formatted, text);
+            if scroll_to_bottom {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
+            }
+        })
+    };
+    if scroll_to_bottom {
+        pane.follow = true;
+    } else {
+        update_follow(
+            &mut pane.follow,
+            result.content_size.y,
+            result.inner_rect.height(),
+            result.state.clamped_offset().y,
+        );
+    }
+}
+
+fn paths_footer_height(ui: &egui::Ui, area: Rect, paths: &[String], open: bool, palette: Palette) -> f32 {
+    if !open {
+        return PATHS_ROW_HEIGHT;
+    }
+    let content_width = (area.width() - 32.0).max(1.0);
+    let format = TextFormat {
+        font_id: FontId::proportional(12.0),
+        color: palette.text_secondary,
+        line_height: Some(PATHS_LINE_HEIGHT),
+        ..Default::default()
+    };
+    let mut list_height = 0.0;
+    for path in paths {
+        let mut job = LayoutJob::simple_format(path.clone(), format.clone());
+        job.wrap.max_width = content_width;
+        let galley = ui.painter().layout_job(job);
+        list_height += galley.size().y.max(PATHS_LINE_HEIGHT) + 1.0;
+    }
+    let max_height = (area.height() * 0.25).max(PATHS_ROW_HEIGHT);
+    (PATHS_ROW_HEIGHT + 8.0 + list_height).min(max_height.max(PATHS_ROW_HEIGHT))
+}
+
+fn show_paths(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    file: &str,
+    paths: &[String],
+    source: TaskSource,
+    open: &mut bool,
+    palette: Palette,
+) {
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, palette.border));
+    let summary_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), PATHS_ROW_HEIGHT));
+    let response = ui.interact(
+        summary_rect,
+        ui.make_persistent_id(("workspace-paths-toggle", file)),
+        Sense::click(),
+    );
+    if response.clicked() {
+        *open = !*open;
+    }
+    let stroke_color = if response.hovered() { palette.text_secondary } else { palette.text_tertiary };
+    let stroke = Stroke::new(1.2, stroke_color);
+    let chevron = Pos2::new(summary_rect.left() + 20.0, summary_rect.center().y);
+    if *open {
+        ui.painter().line_segment([chevron + Vec2::new(-4.0, -2.0), chevron + Vec2::new(0.0, 2.0)], stroke);
+        ui.painter().line_segment([chevron + Vec2::new(4.0, -2.0), chevron + Vec2::new(0.0, 2.0)], stroke);
+    } else {
+        ui.painter().line_segment([chevron + Vec2::new(-2.0, -4.0), chevron + Vec2::new(2.0, 0.0)], stroke);
+        ui.painter().line_segment([chevron + Vec2::new(-2.0, 4.0), chevron + Vec2::new(2.0, 0.0)], stroke);
+    }
+    let title = if source == TaskSource::Mcp { "MCP 输出" } else { "已导出" };
+    let label = format!("{title} · {} 个文件", paths.len());
+    ui.painter().text(
+        Pos2::new(summary_rect.left() + 32.0, summary_rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        palette.text_secondary,
+    );
+    if *open {
+        let list_rect = Rect::from_min_max(
+            Pos2::new(rect.left(), summary_rect.bottom()),
+            Pos2::new(rect.right(), rect.bottom()),
+        );
+        if list_rect.height() > 1.0 {
+            let mut list_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("workspace-paths", file))
+                    .max_rect(list_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt(("workspace-paths-scroll", file))
+                .auto_shrink([false, false])
+                .content_margin(Margin { left: 16, right: 16, top: 0, bottom: 8 })
+                .show(&mut list_ui, |ui| {
+                    for path in paths {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(path)
+                                    .size(12.0)
+                                    .color(palette.text_secondary)
+                                    .line_height(Some(PATHS_LINE_HEIGHT)),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    }
+                });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimo_core::{FlashUsage, PolishStage, TaskSource, TaskSummary};
+    use mimo_core::{FlashUsage, PolishStage, TaskSummary};
 
     #[test]
     fn status_operation_matrix() {
@@ -362,11 +527,31 @@ mod tests {
     }
 
     #[test]
-    fn bottom_tracking_and_real_milliseconds() {
-        assert!(!near_bottom(2000.0, 500.0, 800.0));
-        assert!(near_bottom(2000.0, 500.0, 1490.0));
-        assert_eq!(time(3_661_234), "01:01:01.234");
-        assert_eq!(range(None, Some(100)), "未提供时间");
+    fn bottom_tracking_hysteresis() {
+        let mut follow = true;
+        update_follow(&mut follow, 2000.0, 500.0, 800.0);
+        assert!(!follow);
+        update_follow(&mut follow, 2000.0, 500.0, 1445.0);
+        assert!(!follow);
+        update_follow(&mut follow, 2000.0, 500.0, 1495.0);
+        assert!(follow);
+        update_follow(&mut follow, 2000.0, 500.0, 1435.0);
+        assert!(!follow);
+        let mut follow = true;
+        update_follow(&mut follow, 2000.0, 500.0, 1450.0);
+        assert!(follow);
+    }
+
+    #[test]
+    fn word_count_and_markdown_detection() {
+        assert_eq!(word_count(""), 0);
+        assert_eq!(word_count("你好 world"), 3);
+        assert!(needs_markdown("# 标题"));
+        assert!(needs_markdown("**加粗**"));
+        assert!(needs_markdown("- 列表项"));
+        assert!(needs_markdown("1. 第一项"));
+        assert!(needs_markdown("| A | B |"));
+        assert!(!needs_markdown("2026-08-04 会议记录"));
     }
 
     #[test]

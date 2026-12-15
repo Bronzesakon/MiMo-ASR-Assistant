@@ -15,7 +15,6 @@ pub fn list() -> Value {
     let id=json!({"id":string});
     let boolean=json!({"type":"boolean"});
     let options=json!({"type":"object","additionalProperties":false,"properties":{
-        "base_url":{"type":"string"},
         "speaker_diarization_enabled":boolean,"keep_dialect":boolean,"sse":boolean,
         "language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4},
         "vocabulary_id":{"type":"string"},"vocabulary":{"type":"object","maxProperties":2000,"additionalProperties":{"enum":[1,2,3,4,5,50]}},
@@ -144,11 +143,11 @@ async fn configure(h:&std::sync::Arc<AppState>,args:Value)->Result<Value,String>
         } else {return Err("请先在应用中配置该规整模型".into());};
         repo.set_polish_selection(snap.revision,selected,model).await
     }else{
-        if args["qwen"].as_object().is_some_and(|q|q.len()>1 || q.contains_key("base_url")) {confirm(h,"允许客户端更改百炼连接或多项识别参数？").await?;}
+        if args["qwen"].as_object().is_some_and(|q|q.len()>1) {confirm(h,"允许客户端更改多项百炼识别参数？").await?;}
         let patch: crate::business::BusinessSettingsPatch = serde_json::from_value(args)
-            .map_err(|_| "设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
+            .map_err(|_| "设置无效，请检查授权目录、语言与说话人互斥限制")?;
         business::business_update_typed(h.clone(), None, patch, None)
-            .map_err(|_| "设置无效，请检查授权目录、服务地址、语言与说话人互斥限制")?;
+            .map_err(|_| "设置无效，请检查授权目录、语言与说话人互斥限制")?;
         return settings(h).await;
     };
     changed.map_err(|_|"设置已变更或保存失败，请重新读取")?;
@@ -240,6 +239,9 @@ mod tests {
         assert!(validate(&schema("set_key"),&json!({"provider":"qwen","key":"secret"})).is_err());
         assert!(validate(&schema("task"),&json!({"id":"a","action":"delete"})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"speaker_diarization_enabled":true}})).is_ok());
+        assert!(validate(&schema("configure"),&json!({"qwen":{"base_url":"https://example.com/v1"}})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen":{"region":"cn-beijing"}})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen":{"workspace_id":"ws-test"}})).is_err());
         assert!(validate(&schema("wait"),&json!({"id":"a","timeout_seconds":31})).is_err());
     }
 }

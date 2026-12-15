@@ -24,7 +24,7 @@ fn bailian_config(settings: crate::business::Settings) -> Result<api::ApiConfig,
     if settings.qwen_key.expose().trim().is_empty() {
         return Err("请先配置百炼 API Key".into());
     }
-    // 只使用按官方域名校验后重建的兼容接口地址，不拼接用户输入。
+    // 只使用固定官方兼容接口地址，不接受用户输入。
     let base_url = settings.qwen.chat_base_url()?;
     Ok(api::ApiConfig {
         base_url,
@@ -215,14 +215,6 @@ mod tests {
         assert_eq!(cfg.model, "qwen3.8-flash");
         assert_eq!(cfg.api_key.expose(), "test-key");
         assert_eq!(cfg.base_url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
-
-        let mut settings = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
-        settings.qwen.base_url = "https://maas.qianwenaiapi.com/api/v1".into();
-        assert_eq!(bailian_config(settings).unwrap().base_url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
-
-        let mut invalid = Settings { qwen_key: crate::config_store::SecretString::new("test-key".into()), ..Default::default() };
-        invalid.qwen.base_url = "https://maas.qianwenaiapi.com.example.org/api/v1".into();
-        let error = bailian_config(invalid).unwrap_err();
-        assert!(!error.contains("test-key") && !error.contains("example.org"));
+        assert_eq!(cfg.base_url, crate::qwen::CHAT_BASE_URL);
     }
 }

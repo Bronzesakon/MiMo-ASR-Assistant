@@ -33,7 +33,10 @@ pub use business::{
     business_get, business_set, business_snapshot, business_update, business_update_typed,
     business_update_with_key, BusinessSettingsPatch, BusinessSettingsSnapshot, QwenOptionsPatch,
 };
-pub use qwen::{Context as QwenContext, Options as QwenOptions, BASE_URL as QWEN_BASE_URL};
+pub use qwen::{
+    Context as QwenContext, Options as QwenOptions, BASE_URL as QWEN_BASE_URL,
+    CHAT_BASE_URL as QWEN_CHAT_BASE_URL,
+};
 pub use queue::{
     dispatch, AdmissionReceipt, Command, FlashChunk, FlashParameters, FlashSentence, FlashSnapshot,
     FlashUsage, FlashWord, ImportItem, PolishStage, QueueSnapshot, Receipt, SpeakerRef, SubmitItem,
