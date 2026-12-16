@@ -1903,17 +1903,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
-name = "mimo"
+name = "tinggao"
 version = "1.1.4"
 dependencies = [
- "mimo-core",
- "mimo-ui",
+ "tinggao-core",
+ "tinggao-ui",
  "tokio",
  "winresource",
 ]
 
 [[package]]
-name = "mimo-core"
+name = "tinggao-core"
 version = "1.1.4"
 dependencies = [
  "base64 0.22.1",
@@ -1931,11 +1931,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mimo-ui"
+name = "tinggao-ui"
 version = "1.1.4"
 dependencies = [
  "eframe",
- "mimo-core",
+ "tinggao-core",
  "pulldown-cmark",
  "rfd",
  "serde",

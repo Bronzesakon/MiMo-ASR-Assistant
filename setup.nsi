@@ -7,11 +7,11 @@ Unicode true
 !define APP_VERSION "1.1.4"
 !endif
 !ifndef OUT_FILE
-!define OUT_FILE "target\release\mimo-asr-assistant-setup.exe"
+!define OUT_FILE "target\release\tinggao-setup.exe"
 !endif
 
 !define APP_NAME "听稿"
-!define APP_EXE "mimo-asr-assistant.exe"
+!define APP_EXE "tinggao.exe"
 !define APP_REGKEY "Software\听稿"
 !define UNINSTALL_REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\听稿"
 
@@ -59,7 +59,7 @@ FunctionEnd
 Section "听稿" MainSection
   SetShellVarContext current
   SetOutPath "$INSTDIR"
-  File /oname=${APP_EXE} "target\release\mimo-asr-assistant.exe"
+  File /oname=${APP_EXE} "target\release\tinggao.exe"
 
   SetOutPath "$INSTDIR\resources"
   File "resources\ffmpeg.exe"

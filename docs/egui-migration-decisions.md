@@ -2,23 +2,23 @@
 
 ## Phase 2 原生工作区（2026-12-14）
 
-- 已移除 `src-tauri/`。旧后端 38 个 Rust 文件中，19 个原样复用，17 个适配，入口和托盘由 `mimo`、`mimo-ui` 接管。`mimo-core` 统一处理窗口和 MCP 的任务队列。旧前端暂留作功能与测试对照，根工作区不依赖它。
+- 已移除 `src-tauri/`。旧后端 38 个 Rust 文件中，19 个原样复用，17 个适配，入口和托盘由 `tinggao`、`tinggao-ui` 接管。`tinggao-core` 统一处理窗口和 MCP 的任务队列。旧前端暂留作功能与测试对照，根工作区不依赖它。
 - 2026-12-14 本轮 UI 完成后，本机 Windows GNU 锁定依赖验证：Core 224/224、UI 13/13；严格 Clippy `-D warnings` 与 Release 构建均通过。原生窗口通过辅助功能树确认标题和五个设置页；视觉截图、拉伸、DPI、真实密钥流程仍未验证。详见[验证范围](verification.md)。
 
 ## 已批准的新架构（2026-12-15；实现状态以验证记录为准）
 
 - **优先级**：安全与高性能优先，其次是功能健壮性。
-- **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版使用 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
+- **存储**：用户数据根目录保持 `%APPDATA%\com.tinggao.assistant`。新版使用 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
 - **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是外部边界，工具在适配层映射到 Core 类型；2026-12-16 按用户要求移除 `wait` 工具，`task` 增加 `status` 动作返回轻量 `TaskSummary`（不含正文和分片），终态后用 `records`/`export` 取详情；`capabilities.current` 返回当前生效的 `provider`/`model`/`polish`，`providers`/`qwen`/`mimo` 保持静态能力目录。2026-12-16 按用户要求移除 MCP 工作区/默认输出目录配置与 SSE 配置字段：`submit` 每次必填 `paths` 与 `output_dir`，`export` 可覆写输出目录；按用户要求移除应用侧路径/链接/媒体头安全校验（由 agent 权限管理负责），保留输入存在性检查、输出目录创建与重名自动改名。详细工具契约见 [MCP 使用说明](mcp.md)。
 - **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。2026-12-16 Windows CI run #46 的单元测试与构建已通过；50,000 字符长文本的运行时帧间隔、写入次数与延迟未做性能压测，仍待补充实测。
-- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-16 run #46 已生成并上传 artifact `tinggao-setup-rewrite-egui`（zip 4,261,795 字节，内含 `mimo-asr-assistant-setup.exe` 4,274,746 字节；未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
+- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-16 run #46 已生成并上传 artifact `tinggao-setup-rewrite-egui`（zip 4,261,795 字节，内含 `tinggao-setup.exe` 4,274,746 字节；未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
 - 截至 2026-12-16，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。2026-12-16 Windows MSVC CI run #46 已通过 check/test/Clippy/Release、RustSec 与 NSIS 安装器验收（Core 224/224、UI 17/17）。
 
 ## 听稿 UI 设计规范与实现状态（2026-12-15 重建）
 
 ### 产品与文案
 
-- 显示品牌为「听稿」；用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`，存储文件名与格式按上方已批准架构更新，不读取或迁移旧文件。MCP 外部接口使用 JSON-RPC 工具；2026-12-16 起移除 `wait` 工具并新增 `task status` 轻量状态查询，同时移除工作区/默认输出目录与 SSE 配置字段，每次调用由客户端直接传入路径与输出目录，内部 Core/UI 已强类型化，当前实现状态见[验证范围](verification.md)。
+- 显示品牌为「听稿」；用户数据根目录保持 `%APPDATA%\com.tinggao.assistant`，存储文件名与格式按上方已批准架构更新，不读取或迁移旧文件。MCP 外部接口使用 JSON-RPC 工具；2026-12-16 起移除 `wait` 工具并新增 `task status` 轻量状态查询，同时移除工作区/默认输出目录与 SSE 配置字段，每次调用由客户端直接传入路径与输出目录，内部 Core/UI 已强类型化，当前实现状态见[验证范围](verification.md)。
 - 面向桌面音视频转写与文稿整理；主要路径为导入 → 转写 → 检查原文 → 按需规整 → 导出。语气简短、事实明确；动作放按钮，状态与错误不塞进按钮文案，不显示队列、revision、RPC 等内部术语。
 - 颜色之外必须有文字状态；长路径放详情/提示，错误给出可理解原因；密钥只显示配置状态，不回显。
 
@@ -76,12 +76,12 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 - 选 Tokio 有界 mpsc 单消费者串行处理业务命令，oneshot 回执；AppState 由 Arc 共享，沿用现有锁和事务。业务不等待 UI，合并进度通知，终态与正文可从 core 快照恢复。UI 线程 drain 并请求重绘；不用可能 lag 丢消息的 broadcast 承载唯一结果。
 - **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前已由 2026-12-16 run #46 产出 artifact 且未发布，目标与状态见上方已批准架构。
 - **已撤销的旧数据兼容建议**：迁移初期曾建议沿用旧 DPAPI 历史和旧配置迁移。新架构已明确不读取或迁移 `config.json` / `ENC:`、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json`；旧文件保留不删除。MCP 功能仍保留；2026-12-16 按用户要求移除 `wait` 并新增 `task status` 轻量状态查询（详见 [MCP 使用说明](mcp.md)）。
-- `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
+- `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/TingGao/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui。本次迁移允许用 E 盘 Rust 工具链本地编译运行，同时推送分支执行 CI。未授权合并或发布。
 - 2026-12-14 用户确认 G1 通过，指出原型界面简陋。该确认仅允许进入 Phase 2，不代表外观或内存达标。G2 须独立确认：工作区无 Tauri、全量测试通过，真实密钥完成导入、转写、规整、导出。
 
 ## Phase 1 实测（2026-12-14）
-- `4f3d925` 的 [Windows CI](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49195025965) 通过：依赖及 Markdown 特性检查、测试、Clippy `-D warnings`、Release 构建、原型上传。本机测试 4/4 通过。
+- `4f3d925` 的 [Windows CI](https://github.com/Bronzesakon/TingGao/actions/runs/49195025965) 通过：依赖及 Markdown 特性检查、测试、Clippy `-D warnings`、Release 构建、原型上传。本机测试 4/4 通过。
 - 本机 Release 运行 `spike/egui/verify.ps1`：预热后追加 500 个完整 Markdown 块，每块 100 汉字，目标间隔 50 ms。两轮均为 50,000 汉字、25.001 秒，最多同时渲染 4 块。未覆盖任意位置断开的 Markdown 片段。
 - 复用预览高亮缓存前，两轮最大帧间隔 41.734 / 19.889 ms；复用后两轮分别 4,113 / 4,115 帧，最大帧间隔 12.758 / 12.791 ms，均低于 18 ms。未测冷启动可交互时间。
 - 主线复测 P95 / 最大值（ms）：帧间隔 6.421 / 12.791，UI 0.755 / 2.409，eframe CPU 6.124 / 12.588，追加间隔 54.708 / 60.589。压测工作集峰值 168.96 MiB；第 5 秒未见 WebView2Loader 或直接 WebView2 子进程。

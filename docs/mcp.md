@@ -3,7 +3,7 @@
 在主应用“设置 → MCP”中开启内置 MCP，无需预先配置工作区或默认输出目录。将正在运行的应用程序绝对路径作为 stdio 客户端的 `command`，`args` 为 `["--mcp"]`。请使用 UTF-8 读写标准输入输出。
 
 ```json
-{"mcpServers":{"mimo":{"command":"C:/Apps/MiMo/mimo-asr-assistant.exe","args":["--mcp"]}}}
+{"mcpServers":{"TingGao":{"command":"C:/Apps/TingGao/tinggao.exe","args":["--mcp"]}}}
 ```
 
 以上仅为路径示例。主程序必须正在运行；同一 EXE 的 `--mcp` 模式只将标准输入输出转接至本机 Windows 命名管道，不需要 Node、Python 或监听 HTTP 端口。关闭主进程即断开。信任边界是当前 Windows 用户，不是单个 AI 客户端；启用前请确认同一用户下运行的客户端可信。开启后客户端可以查看应用记录和提示词，包括手动记录，并发起计费操作，也可以在每次调用指定的目录读取音视频、写入新的导出文件。应用不再做工作区限制或路径/链接/媒体头安全校验，文件访问权限由 agent 的权限管理负责；导出文件为明文。

@@ -47,7 +47,7 @@ jobs:
           $graph = $json | ConvertFrom-Json -Depth 100
           if (!$graph.resolve.nodes) { throw 'Missing resolved dependency graph' }
           $members = $graph.packages | Where-Object { $_.id -in $graph.workspace_members }
-          foreach ($name in 'mimo-core', 'mimo-ui', 'mimo') {
+          foreach ($name in 'tinggao-core', 'tinggao-ui', 'tinggao') {
             if ($name -notin $members.name) { throw "Missing workspace member: $name" }
           }
           $banned = $graph.packages | Where-Object { $_.name -match '^(tauri($|-)|tao$|wry$|webview2(-com)?$|egui_commonmark_extended$)' }
@@ -59,7 +59,7 @@ jobs:
       - name: Check compiled core test inventory
         shell: pwsh
         run: |
-          $tests = cargo test --locked -p mimo-core --lib -- --list
+          $tests = cargo test --locked -p tinggao-core --lib -- --list
           if ($LASTEXITCODE -ne 0) { throw 'Could not list compiled core tests' }
           $count = @($tests | Where-Object { $_ -match ': test$' }).Count
           if ($count -lt 217) { throw "Only $count core tests compiled; expected at least 217" }
@@ -71,7 +71,7 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: cargo build --release (ffmpeg required)
         env:
-          MIMO_FFMPEG_REQUIRE: "1"
+          TINGGAO_FFMPEG_REQUIRE: "1"
         run: cargo build --workspace --locked --release
 
   security:
@@ -143,7 +143,7 @@ jobs:
       commit_time_utc8: ${{ steps.build_timestamps.outputs.commit_time_utc8 }}
     timeout-minutes: 90
     env:
-      MIMO_FFMPEG_REQUIRE: "1"
+      TINGGAO_FFMPEG_REQUIRE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -198,9 +198,9 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^\"]+)"').Matches[0].Groups[1].Value
           $setupName = if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            "mimo-asr-assistant-$env:GITHUB_REF_NAME-setup.exe"
+            "tinggao-$env:GITHUB_REF_NAME-setup.exe"
           } else {
-            'mimo-asr-assistant-setup.exe'
+            'tinggao-setup.exe'
           }
           $artifactRef = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9_.-]', '-'
           $artifactName = "tinggao-setup-$artifactRef"
@@ -261,12 +261,12 @@ jobs:
           $appShortcut = Join-Path $shortcutDir '听稿.lnk'
           $uninstallShortcut = Join-Path $shortcutDir '卸载听稿.lnk'
           $knownAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
-          $configDir = Join-Path $knownAppData 'com.mimo.asr.assistant'
+          $configDir = Join-Path $knownAppData 'com.tinggao.assistant'
           $sentinel = Join-Path $configDir "installer-uninstall-sentinel-$([guid]::NewGuid().ToString('N')).txt"
           $uninstallerPath = Join-Path $installDir 'Uninstall.exe'
           $ffmpeg = Join-Path $installDir 'resources\ffmpeg.exe'
           $baseline = Join-Path $installDir 'resources\ffmpeg.exe.sha256'
-          $exe = Join-Path $installDir 'mimo-asr-assistant.exe'
+          $exe = Join-Path $installDir 'tinggao.exe'
           $scratchCreated = $false
           $configDirCreated = $false
           $sentinelCreated = $false
@@ -404,7 +404,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package_metadata.outputs.artifact_name }}
-          path: ${{ runner.temp }}\mimo-asr-assistant*-setup.exe
+          path: ${{ runner.temp }}\tinggao*-setup.exe
           if-no-files-found: error
           retention-days: 30
 

@@ -22,7 +22,7 @@
 
 ## 捆绑 ffmpeg.exe 供应链记录（清单 I-02/D-01）
 
-`rewrite/egui` 工作区使用根目录的 `resources/ffmpeg.exe` 与 `resources/ffmpeg.exe.sha256`。迁移分支的 Windows 检查要求两者同时存在，构建校验位于 `crates/mimo-core/build.rs`，运行时校验位于 `crates/mimo-core/src/ffmpeg_exe.rs`。安装态的 ffmpeg SHA-256 与短音频转码已由 Windows CI 的 NSIS 安装器验收（2026-12-16 run #46，提交 `e832bb4`）覆盖。旧框架的审计例外不自动沿用到新依赖树。
+`rewrite/egui` 工作区使用根目录的 `resources/ffmpeg.exe` 与 `resources/ffmpeg.exe.sha256`。迁移分支的 Windows 检查要求两者同时存在，构建校验位于 `crates/tinggao-core/build.rs`，运行时校验位于 `crates/tinggao-core/src/ffmpeg_exe.rs`。安装态的 ffmpeg SHA-256 与短音频转码已由 Windows CI 的 NSIS 安装器验收（2026-12-16 run #46，提交 `e832bb4`）覆盖。旧框架的审计例外不自动沿用到新依赖树。
 
 以下路径及例外登记仅对应 1.1.4 正式版。`rewrite/egui` 已移除 `src-tauri/` 及其审计例外，旧命令不适用于该分支。
 
@@ -30,14 +30,14 @@
 |----|------|
 | 当前文件 | `resources/ffmpeg.exe`（受版本控制） |
 | 当前哈希 | `resources/ffmpeg.exe.sha256` |
-| 当前构建校验 | `crates/mimo-core/build.rs` |
-| 当前运行校验 | `crates/mimo-core/src/ffmpeg_exe.rs` |
+| 当前构建校验 | `crates/tinggao-core/build.rs` |
+| 当前运行校验 | `crates/tinggao-core/src/ffmpeg_exe.rs` |
 | 旧版文件 | `src-tauri/resources/ffmpeg.exe`，仅作为 1.1.4 历史记录，不是迁移分支输入 |
 
 **双重完整性门禁**：
 
-1. 构建期：`crates/mimo-core/build.rs` 校验 EXE 与 SHA-256 基准；缺失或不匹配时硬失败。
-2. 运行期：`crates/mimo-core/src/ffmpeg_exe.rs` 定位 EXE 后再次校验 SHA-256。
+1. 构建期：`crates/tinggao-core/build.rs` 校验 EXE 与 SHA-256 基准；缺失或不匹配时硬失败。
+2. 运行期：`crates/tinggao-core/src/ffmpeg_exe.rs` 定位 EXE 后再次校验 SHA-256。
 
 **SHA-256 更新流程**（更换 `resources/ffmpeg.exe` 时）：
 
@@ -55,14 +55,14 @@ Get-FileHash resources\\ffmpeg.exe -Algorithm SHA256
 
 | Advisory | Crate / 版本 | 影响与现状 |
 |----------|--------------|------------|
-| RUSTSEC-2026-0543 | `chrono 0.4.46` | 当前 `mimo-core` 的直接依赖，用于本地日志时间、MCP 记录、临时文件名及提示词损坏证据时间戳；公告标记所有版本未维护，暂无修复版本。 |
+| RUSTSEC-2026-0543 | `chrono 0.4.46` | 当前 `tinggao-core` 的直接依赖，用于本地日志时间、MCP 记录、临时文件名及提示词损坏证据时间戳；公告标记所有版本未维护，暂无修复版本。 |
 | RUSTSEC-2026-0371 | `zbus_names 4.3.5` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
 | RUSTSEC-2026-0370 | `zvariant 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
 | RUSTSEC-2026-0372 | `zvariant_derive 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
 
 扫描期间 Cargo 多次无法在时限内查询 crates.io 包的 yanked 状态，因此撤回状态检查不完整；此轮也未运行 GitHub Windows/MSVC CI。此记录反映 2026-12-14 的依赖树，不代表当前工作区审计结果；**该历史审计结论已撤销**，2026-12-16 Windows CI run #46 已通过定向审计（见上）。旧版 1.1.4 的豁免不适用于原生工作区。
 
-**当前审计状态（2026-12-16，已由 CI 验证）**：源码、manifest 与锁文件已移除 `chrono` 及仅由其引入的时间依赖。提交 `e832bb4` 的 [Windows CI run #46](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49798626962) 中，`security` job 先校验 `.cargo/audit.toml` 的 3 条 Linux-only AT-SPI/DBus 忽略项（RUSTSEC-2026-0370、RUSTSEC-2026-0371、RUSTSEC-2026-0372）不在 `x86_64-pc-windows-msvc` 目标依赖图中，再用固定版 `cargo-audit 0.22.2` 运行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。该工具不能区分 GNU/MSVC ABI，未在本机 GNU 目标单独复跑此审计；上方 2026-12-14 的本机失败记录已被本次 CI 结果取代，仅作依赖调整前历史。
+**当前审计状态（2026-12-16，已由 CI 验证）**：源码、manifest 与锁文件已移除 `chrono` 及仅由其引入的时间依赖。提交 `e832bb4` 的 [Windows CI run #46](https://github.com/Bronzesakon/TingGao/actions/runs/49798626962) 中，`security` job 先校验 `.cargo/audit.toml` 的 3 条 Linux-only AT-SPI/DBus 忽略项（RUSTSEC-2026-0370、RUSTSEC-2026-0371、RUSTSEC-2026-0372）不在 `x86_64-pc-windows-msvc` 目标依赖图中，再用固定版 `cargo-audit 0.22.2` 运行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。该工具不能区分 GNU/MSVC ABI，未在本机 GNU 目标单独复跑此审计；上方 2026-12-14 的本机失败记录已被本次 CI 结果取代，仅作依赖调整前历史。
 
 ## 历史：正式版 1.1.4 依赖审计记录（不代表原生工作区）
 
@@ -95,7 +95,7 @@ Get-FileHash resources\\ffmpeg.exe -Algorithm SHA256
 
 ## 持久化、密钥与数据边界（2026-12-15；已由 Windows CI 验证单元测试与安装器，G2 待用户确认）
 
-新版保持用户数据根目录 `%APPDATA%\com.mimo.asr.assistant`，源码仅使用新格式，不读取、解密或迁移旧 `config.json`（含 `ENC:` 密钥字段）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`。旧文件留在原处，不自动删除。
+新版保持用户数据根目录 `%APPDATA%\com.tinggao.assistant`，源码仅使用新格式，不读取、解密或迁移旧 `config.json`（含 `ENC:` 密钥字段）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`。旧文件留在原处，不自动删除。
 
 当前存储文件：
 
