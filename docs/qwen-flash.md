@@ -24,7 +24,13 @@ Phase 2 的设置窗口支持选择转写服务、密钥和说话人分离，并
 
 中文：普通话、粤语、吴语、闽南语、客家话、赣语、湘语、晋语；中原、西南、冀鲁、江淮、兰银、胶辽、东北、北京、港台等，含河南、陕西、湖北、四川、重庆、云南、贵州、广东、广西、河北、天津、山东、安徽、南京、江苏、杭州、甘肃、宁夏等地区口音。
 
-排除：Filetrans 依赖可访问 URL，不走本地 Data URI；Streaming/Message 为实时输入场景。无 VAD、音轨选择、其他 Qwen 型号或智谱接入。
+排除：Filetrans 依赖公网可访问 URL 与异步任务，不走本地 Data URI；Streaming/Message 为实时输入场景。无 VAD、音轨选择、其他 Qwen 型号或智谱接入。
+
+### Filetrans 异步模型调研（2026-12-16）
+
+- 官方模型 `qwen-audio-3.1-asr-flash-filetrans` 同样支持说话人分离，且是模型本身的能力（华北2 北京与新加坡模型页均标注“说话人分离 支持”）；单声道音频，参数为 `diarization_enabled: true`，结果位于 `transcripts[].sentences[].speaker_id`（同步短音频模型使用 `speaker_diarization_enabled: true` 与 `output.sentences[].speaker_id`）。
+- Filetrans 为异步任务：提交时 `input.file_urls` 只接受公网可访问的音频/视频 URL（单次 1 个，支持 ≤2 GB、≤12 小时），轮询 `/tasks/{task_id}` 获取状态，成功后从 `transcription_url`（有效期 24 小时）下载转写 JSON；不支持 SSE；支持即时热词、预编译热词与上下文增强。官方建议开启说话人分离时音频不超过 2 小时，否则可能识别失败或超时。
+- 与当前实现的差异：本项目使用同步短音频模型并在本地切片、以 Data URI 上传，因而说话人编号只在本地分片内有效；Filetrans 对整份音频异步转写并返回说话人编号，不受本地切片边界影响（官方未承诺跨文件/跨任务的同一人身份一致）。由于需要公网音频 URL 和异步结果下载，Filetrans 尚未接入；不能混用两个模型的参数名或把 Filetrans 的说话人编号视作跨文件身份。
 
 ## 原工程与差距（基线 608b766）
 

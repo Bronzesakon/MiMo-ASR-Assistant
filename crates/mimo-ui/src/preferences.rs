@@ -993,7 +993,7 @@ impl Preferences {
                         let button_count = if prompt.is_default { 2.0 } else { 3.0 };
                         let buttons_width = button_count * KEY_CELL_WIDTH + (button_count - 1.0) * design::SPACE_1;
                         let title_width = (ui.available_width() - buttons_width - design::SPACE_2).max(60.0);
-                        let title = if prompt.is_default { format!("{} · 默认", prompt.title) } else { prompt.title.clone() };
+                        let title = if prompt.is_default { "默认提示词".to_owned() } else { prompt.title.clone() };
                         let title_response = ui.allocate_ui_with_layout(
                             egui::vec2(title_width, design::ACTION_HEIGHT),
                             egui::Layout::left_to_right(egui::Align::Center),
@@ -1053,11 +1053,15 @@ impl Preferences {
             self.prompt_job(core, mimo_core::prompts::delete_prompt(core.clone(), id));
         }
         ui.add_space(design::SPACE_4);
-        let title_editable = !self.prompts.iter().any(|prompt| prompt.id == self.selected_prompt && prompt.is_default);
+        let is_default_selected = self.prompts.iter().any(|prompt| prompt.id == self.selected_prompt && prompt.is_default);
+        let title_editable = !is_default_selected;
         components::field(ui, "标题", |ui| {
             ui.add_enabled_ui(title_editable, |ui| {
                 components::text_input(ui, &mut self.prompt_title, "标题（不超过 24 字符）");
             });
+            if is_default_selected {
+                components::field_hint(ui, "内置默认提示词：标题固定为“默认”，正文可编辑，也可随时恢复默认正文。");
+            }
         });
         components::field(ui, "正文", |ui| {
             components::multiline_input(ui, &mut self.prompt_content, "提示词正文（不超过 4000 字符）", 12);
