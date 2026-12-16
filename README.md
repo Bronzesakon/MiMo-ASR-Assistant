@@ -2,7 +2,7 @@
 
 > `rewrite/egui` 是 Windows x64 原生界面重建分支，产品显示名为“听稿”。G1 已通过，G2 尚未通过，仍待用户在窗口内独立验收。已批准的新架构保持 `%APPDATA%\com.mimo.asr.assistant` 用户数据根目录及 MCP JSON-RPC 外部工具名和参数；新版不读取或迁移旧配置、Key、历史或提示词文件，旧文件保留不删除。v2 存储实现与逐项验证状态详见[迁移记录](docs/egui-migration-decisions.md)与[验证范围](docs/verification.md)。
 >
-> 2026-12-15 Windows x64 MSVC CI（run #38，提交 `fba44fc`）通过：ffmpeg SHA-256、原生依赖边界、Core 224/224 与 UI 16/16 测试、严格 Clippy `-D warnings`、Release 构建、定向 RustSec 审计，以及 NSIS 静默安装/启动/ffmpeg 安装态哈希与短音频转码/静默卸载/用户数据哨兵保留验收。已上传 `setup.exe` artifact `tinggao-setup-rewrite-egui`（zip 4,269,394 字节，内含 `mimo-asr-assistant-setup.exe` 4,282,338 字节，未过期），未发布正式 Release。原生 UI 已按旧 Tauri 样式重建：左侧固定 280px 不可拖动侧栏、底部设置按钮、设置页在右侧工作区平铺（全宽对齐、增强控件边框对比度）、SSE 固定启用且无开关、原生 Windows 标题栏与系统窗口背景同步（暗色 `#202020` / 亮色 `#F3F3F3`）。已用 PrintWindow/UI Automation 核对主窗口与平铺设置页并静默安装 CI 包；完整窗口交互（导入转写流程、拖放、拉伸、多 DPI）、长文本性能与真实 Key 的 G2 仍未验证；下文“正式版 1.1.4 功能对照”只描述旧版，不代表原生分支的端到端验收。
+> 2026-12-15 Windows x64 MSVC CI（run #39，提交 `5ff693a`）通过：ffmpeg SHA-256、原生依赖边界、Core 224/224 与 UI 16/16 测试、严格 Clippy `-D warnings`、Release 构建、定向 RustSec 审计，以及 NSIS 静默安装/启动/ffmpeg 安装态哈希与短音频转码/静默卸载/用户数据哨兵保留验收。已上传 `setup.exe` artifact `tinggao-setup-rewrite-egui`（zip 4,269,029 字节，内含 `mimo-asr-assistant-setup.exe` 4,281,971 字节，未过期），未发布正式 Release。原生 UI 已按旧 Tauri 样式重建：左侧固定 280px 不可拖动侧栏、底部设置按钮、设置页在右侧工作区平铺（全宽对齐、增强控件边框对比度）、SSE 固定启用且无开关、原生 Windows 标题栏与系统窗口背景同步（暗色 `#202020` / 亮色 `#F3F3F3`）。已用 PrintWindow/UI Automation 核对主窗口与平铺设置页并静默安装 CI 包；完整窗口交互（导入转写流程、拖放、拉伸、多 DPI）、长文本性能与真实 Key 的 G2 仍未验证；下文“正式版 1.1.4 功能对照”只描述旧版，不代表原生分支的端到端验收。
 
 本地音频转文字工具，支持 AI 规整、多文件并发处理。
 
@@ -12,7 +12,7 @@
 
 ## 原生窗口验收
 
-当前原生界面已实现固定 280px 左侧文件栏（底部设置入口）、右侧工作区与全宽平铺设置页切换（主题/转文字/规整/提示词/MCP/日志）、按状态展示操作的文件卡片、原文/规整稿双栏与 Markdown 样式、复制与导出、提示词管理、主题切换及系统窗口色同步。2026-12-15 Windows MSVC CI run #38 的自动测试、严格 Clippy、Release 构建与安装器验收已通过（见上文）；已用 PrintWindow 与 UI Automation 核对主窗口、底部设置按钮、平铺设置页关闭/打开及亮暗主题背景同步，并静默安装 run #38 的 CI 包后复测。窗口拉伸、多 DPI、拖放、导入到导出的完整 GUI 流程和性能仍待验证。
+当前原生界面已实现固定 280px 左侧文件栏（底部设置入口）、右侧工作区与全宽平铺设置页切换（主题/转文字/规整/提示词/MCP/日志）、按状态展示操作的文件卡片、原文/规整稿双栏与 Markdown 样式、复制与导出、提示词管理、主题切换及系统窗口色同步。2026-12-15 Windows MSVC CI run #39 的自动测试、严格 Clippy、Release 构建与安装器验收已通过（见上文）；已用 PrintWindow 与 UI Automation 核对主窗口、底部设置按钮、平铺设置页关闭/打开及亮暗主题背景同步，并静默安装 run #39 的 CI 包后复测。窗口拉伸、多 DPI、拖放、导入到导出的完整 GUI 流程和性能仍待验证。
 
 G2 仍需由用户使用自有密钥独立完成「导入文件 → 转写 → 规整 → 导出」并确认；此处的说明不是 G2 通过声明。
 
@@ -41,7 +41,7 @@ G2 仍需由用户使用自有密钥独立完成「导入文件 → 转写 → �
 
 | 平台 | 状态 | 说明 |
 |------|------|------|
-| Windows 10/11 x64 | ✅ 支持 | 开发与 CI 的唯一目标平台；NSIS `setup.exe` 由 CI package job 生成并验证（2026-12-15 run #38 已产出 artifact；未发布正式 Release） |
+| Windows 10/11 x64 | ✅ 支持 | 开发与 CI 的唯一目标平台；NSIS `setup.exe` 由 CI package job 生成并验证（2026-12-15 run #39 已产出 artifact；未发布正式 Release） |
 | Linux / macOS | ❌ 不支持 | 编译期 `compile_error!` 给出明确平台不支持提示（DPAPI 与捆绑 ffmpeg.exe 均为 Windows 专属），不承诺可编译/可运行 |
 
 捆绑的 `ffmpeg.exe` 为 Windows 可执行文件，仅随 CI 生成的 `setup.exe` 安装器分发；非 Windows 源码保持合理 `cfg` 隔离但不承诺完整应用编译。
@@ -87,7 +87,7 @@ cargo audit --target-arch x86_64 --target-os windows --deny warnings
 | `security` | 源码安装固定版 `cargo-audit 0.22.2`，运行 RustSec 审计 |
 | `package` | CI 安装固定版 NSIS 3.13.0 并构建 Windows x64 `setup.exe`；隔离目录静默安装、校验主程序/ffmpeg 哈希和图标，再静默卸载并确认用户数据保留 |
 
-`.github/workflows/egui-workspace.yml` 在 `rewrite/egui` 分支推送时运行原生工作区门禁；`.github/workflows/ci.yml` 用于 main/master、PR、标签和手动触发。`package` job 仅在 Rust 检查与 RustSec 审计通过后运行：手动触发时只构建、静默安装验收并上传 `setup.exe` artifact；main/tag 的 push 还会由具备写权限的独立 `release` job 发布。2026-12-15 在 `rewrite/egui` 对提交 `fba44fc` 手动触发 run #38 已成功，package job 产出 artifact `tinggao-setup-rewrite-egui`（zip 4,269,394 字节，内含 `mimo-asr-assistant-setup.exe` 4,282,338 字节，30 天保留，当前未过期）；该次 `release` job 因非 main/tag 被跳过，未发布正式 Release。
+`.github/workflows/egui-workspace.yml` 在 `rewrite/egui` 分支推送时运行原生工作区门禁；`.github/workflows/ci.yml` 用于 main/master、PR、标签和手动触发。`package` job 仅在 Rust 检查与 RustSec 审计通过后运行：手动触发时只构建、静默安装验收并上传 `setup.exe` artifact；main/tag 的 push 还会由具备写权限的独立 `release` job 发布。2026-12-15 在 `rewrite/egui` 对提交 `5ff693a` 手动触发 run #39 已成功，package job 产出 artifact `tinggao-setup-rewrite-egui`（zip 4,269,029 字节，内含 `mimo-asr-assistant-setup.exe` 4,281,971 字节，30 天保留，当前未过期）；该次 `release` job 因非 main/tag 被跳过，未发布正式 Release。
 
 发布前仍需用户独立完成真实密钥流程「导入文件 → 转写 → 规整 → 导出」，并在安装后核对 ffmpeg 与安装包内 SHA-256 基准一致。G2 未经用户确认不算通过；CI 不运行真实 API 请求。
 
@@ -97,7 +97,7 @@ cargo audit --target-arch x86_64 --target-os windows --deny warnings
 - **发送到 ASR 服务商**：切片音频以 Base64 编码随请求发送到**用户自行配置**的 ASR 服务商（见「支持的服务商」）。使用百炼时，请求还会包含已配置的热词、上下文及其他识别参数。
 - **本机 MCP**：启用后，同一 Windows 用户下的受信任客户端可查看手动与 MCP 任务记录、读取提示词并发起计费请求。工作区授权限制文件操作。
 - **发送到规整服务商**：AI 规整时，转写文本与所选提示词模板发送到**用户自行配置**的规整服务商。
-- **新版持久化**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。设置写入 `settings.v2.dpapi`，整份设置文档由 Windows DPAPI 加密；历史写入 `history.v2.dpapi` 并由 DPAPI 加密；提示词写入 `prompts.v2.json` 并原子替换。2026-12-15 Windows CI run #38 已通过 Core 224/224 与 UI 16/16 测试、严格 Clippy 和 Release 构建，覆盖存储路径、凭据隔离、Qwen 连接字段清理与队列类型化检查；真实导入到导出窗口链路和真实服务商 Key 流程仍待用户独立验收。
+- **新版持久化**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。设置写入 `settings.v2.dpapi`，整份设置文档由 Windows DPAPI 加密；历史写入 `history.v2.dpapi` 并由 DPAPI 加密；提示词写入 `prompts.v2.json` 并原子替换。2026-12-15 Windows CI run #39 已通过 Core 224/224 与 UI 16/16 测试、严格 Clippy 和 Release 构建，覆盖存储路径、凭据隔离、Qwen 连接字段清理与队列类型化检查；真实导入到导出窗口链路和真实服务商 Key 流程仍待用户独立验收。
 - **旧数据处理**：新版源码不读取、解密或迁移旧 `config.json`（包括 `ENC:` 字段）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；这些旧文件保留，不删除。
 - **日志**：
   - 位置：`%APPDATA%\com.mimo.asr.assistant\logs`。正式版 1.1.4 另有「打开日志目录」入口。
@@ -136,7 +136,7 @@ cargo audit --target-arch x86_64 --target-os windows --deny warnings
 
 ## 版本发布
 
-原生分支版本号以根目录 `Cargo.toml` 的 `[workspace.package].version` 为准。Windows NSIS `setup.exe` 与正式 Release 只由 `.github/workflows/ci.yml` 的 `package` job 生成；本地 `target/` 下的 EXE 是验证产物，不是安装包。主线构建更新 `latest` 滚动 pre-release，版本 tag 发布正式 Release。2026-12-15 `rewrite/egui` 的 run #38 已通过并上传 `setup.exe` artifact，但未发布 Release。
+原生分支版本号以根目录 `Cargo.toml` 的 `[workspace.package].version` 为准。Windows NSIS `setup.exe` 与正式 Release 只由 `.github/workflows/ci.yml` 的 `package` job 生成；本地 `target/` 下的 EXE 是验证产物，不是安装包。主线构建更新 `latest` 滚动 pre-release，版本 tag 发布正式 Release。2026-12-15 `rewrite/egui` 的 run #39 已通过并上传 `setup.exe` artifact，但未发布 Release。
 
 ### 发布检查清单
 
@@ -146,7 +146,7 @@ cargo audit --target-arch x86_64 --target-os windows --deny warnings
 4. 下载 CI artifact 后，在隔离目录静默安装；确认文件和开始菜单入口就位，静默卸载后 `%APPDATA%\\com.mimo.asr.assistant` 用户配置仍保留。
 5. G2 必须由用户独立确认真实服务商密钥链路「导入 → 转写 → 规整 → 导出」；单测、CI 和设置页可打开都不能代替确认。
 6. 抽查日志与历史记录，不包含 API Key 明文；导出的文本文件按明文数据妥善保管。
-7. 2026-12-15 本分支 run #38 已运行 GitHub Windows CI、通过全部门禁并产出、上传 CI `setup.exe` artifact；未发布 Release。已核对主窗口、底部设置入口、平铺设置页与主题背景同步；导入到导出交互链路、DPI、拖放、性能和 G2 仍待用户独立验收，G2 尚未通过。
+7. 2026-12-15 本分支 run #39 已运行 GitHub Windows CI、通过全部门禁并产出、上传 CI `setup.exe` artifact；未发布 Release。已核对主窗口、底部设置入口、平铺设置页与主题背景同步；导入到导出交互链路、DPI、拖放、性能和 G2 仍待用户独立验收，G2 尚未通过。
 
 ## 安全与漏洞报告
 

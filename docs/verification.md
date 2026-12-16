@@ -2,11 +2,11 @@
 
 2026-12-15，Windows x64，`rewrite/egui`。G1 已确认，G2 尚未通过，仍待窗口内人工验收。下列结果按验证对象区分。
 
-## 当前验证结果（2026-12-15，Windows MSVC CI run #38）
+## 当前验证结果（2026-12-15，Windows MSVC CI run #39）
 
-- 提交 `fba44fc` 的 [Windows CI run #38](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49561290734) 通过。`rust` job 完成 ffmpeg SHA-256 校验、原生依赖边界检查（无 Tauri/WebView2，Markdown 无 `fetch`/`embedded_image`）、Core 测试清单门槛（至少 217，实际 224）、`cargo check --workspace --locked`、`cargo test --workspace --locked`（Core 224/224、UI 16/16）、`cargo clippy --workspace --locked --all-targets -- -D warnings` 和 Release 构建。
+- 提交 `5ff693a` 的 [Windows CI run #39](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49683452535) 通过。`rust` job 完成 ffmpeg SHA-256 校验、原生依赖边界检查（无 Tauri/WebView2，Markdown 无 `fetch`/`embedded_image`）、Core 测试清单门槛（至少 217，实际 224）、`cargo check --workspace --locked`、`cargo test --workspace --locked`（Core 224/224、UI 16/16）、`cargo clippy --workspace --locked --all-targets -- -D warnings` 和 Release 构建。
 - `security` job 的 RustSec 审计通过：`.cargo/audit.toml` 仅忽略 3 条 Linux AT-SPI/DBus unmaintained 公告，CI 先确认这些 crate 不在 Windows MSVC 解析图中，再以固定版 `cargo-audit 0.22.2` 执行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。
-- `package` job 通过：NSIS 3.13.0 构建 `setup.exe`，在隔离目录静默安装并验证安装目录、程序/ffmpeg 文件与 ffmpeg SHA-256、图标/ProductName、开始菜单两个快捷方式与两个 HKCU 注册表项、安装的 ffmpeg 短音频转码、程序启动存活；随后静默卸载并确认安装目录、快捷方式与注册表项清理，以及真实 Known Folder `%APPDATA%\com.mimo.asr.assistant` 中的哨兵文件保留。该 job 上传 artifact `tinggao-setup-rewrite-egui`（zip 4,269,394 字节，内含 `mimo-asr-assistant-setup.exe` 4,282,338 字节，30 天保留，当前未过期）；`release` job 因手动触发 `rewrite/egui` 按条件跳过，未发布正式 Release。
+- `package` job 通过：NSIS 3.13.0 构建 `setup.exe`，在隔离目录静默安装并验证安装目录、程序/ffmpeg 文件与 ffmpeg SHA-256、图标/ProductName、开始菜单两个快捷方式与两个 HKCU 注册表项、安装的 ffmpeg 短音频转码、程序启动存活；随后静默卸载并确认安装目录、快捷方式与注册表项清理，以及真实 Known Folder `%APPDATA%\com.mimo.asr.assistant` 中的哨兵文件保留。该 job 上传 artifact `tinggao-setup-rewrite-egui`（zip 4,269,029 字节，内含 `mimo-asr-assistant-setup.exe` 4,281,971 字节，30 天保留，当前未过期）；`release` job 因手动触发 `rewrite/egui` 按条件跳过，未发布正式 Release。
 - 源码已切换到 `%APPDATA%\com.mimo.asr.assistant` 下的 `settings.v2.dpapi`、`history.v2.dpapi` 与 `prompts.v2.json`；旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json` 不读取、不迁移、不删除；旧路径源码引用仅用于隔离测试。
 - Core 队列与历史使用 `Command`、`Receipt`、`TaskRecord`、`TaskSummary`、`TaskDetail` 等 Rust 类型；UI 队列、记录详情、偏好设置和提示词边界也已切换到强类型 API。MCP JSON-RPC 在适配层保留既有工具名与参数，设置 patch 在进入仓库事务前解析为类型。
 - Qwen 连接字段清理：`QwenOptions`、`BusinessSettingsPatch`、设置存储读写、设置页、MCP Schema 与工具校验移除 `region` / `workspace_id` / `base_url`；官方转写与兼容规整地址固定为常量。当前 v2 设置解码时清洗这三个历史字段，测试覆盖旧字段拒绝、不再序列化、未来 schema 只读保留及保存兼容。
@@ -14,7 +14,7 @@
 - 服务商非成功 HTTP 响应的正文被丢弃，仅保留状态码与安全说明；回归测试确认响应正文不进入错误 Display/Debug、重试日志或 UI 任务记录。
 - 2026-12-15 本机 Windows GNU 锁定依赖（`x86_64-pc-windows-gnu`）验证：`cargo check --workspace --all-targets` 无 warning；`cargo test --workspace` 通过（Core 224/224、UI 16/16，含新增 Qwen 清理测试与文件卡片布局渲染测试）；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 2026-12-15 原生 UI 重建验证：本机构建 debug EXE 后以 PrintWindow 截图与 Windows UI Automation 核对：Windows 原生标题栏保留；左侧栏固定 280px、分隔线不可拖动、设置按钮固定在侧栏底部；点击后右侧工作区平铺显示设置页（52px 标题栏与关闭按钮，主题/转文字/规整/提示词/MCP/日志连续分区，无弹窗遮罩），关闭返回工作区；亮/暗主题切换后标题栏与工具栏/侧栏/工作区背景像素一致（暗色 32,32,32；亮色 243,243,243）；Qwen 设置只展示固定官方地址提示，不再出现地域/Workspace/Base URL 字段。本地测试结束后主题已恢复“跟随系统”。后续按用户反馈修复：设置页移除 680px 最大宽度，字段/下拉框/输入框/按钮与页脚左右两侧对齐并铺满右侧工作区；提高暗/亮主题控件填充、边框（暗色 `#3c3c3a`、亮色 `#c4c4c2`）与次级文字对比度，聚焦边框使用强调色；撤销设置页“启用 SSE”复选框，SSE 固定启用并在保存时纠正旧配置为开启；补充说话人分段、热词表 ID 与上下文示例说明。已用 PrintWindow 复核全宽/边框效果。
-- 2026-12-15 本机静默安装 run #38 的 `setup.exe`（`/S`，退出码 0）：安装程序替换 `mimo-asr-assistant.exe`（SHA-256 `D9E555E3765754DBAB9AE65AD598A9A5480C4F008267245E100BAD331728ED62`，9,540,096 字节）；安装前后既有 `settings.v2.dpapi` 哈希未变（`7F6B163EB5448810E9C2CB23CBCA980FDC65F14652D47A2737BE0EF924C905DA`）。启动已安装程序后用 UIA 打开设置并截图核对平铺设置页、全宽对齐控件、增强边框与底部设置入口正常，测试后已结束进程。
+- 2026-12-15 本机静默安装 run #39 的 `setup.exe`（`/S`，退出码 0）：安装程序替换 `mimo-asr-assistant.exe`（SHA-256 `C0CA112D331A5D317018A8084895DF26DB56705C605616AE3859A2C5BFD6694E`，9,539,072 字节）；安装前后既有 `settings.v2.dpapi` 哈希未变（`7F6B163EB5448810E9C2CB23CBCA980FDC65F14652D47A2737BE0EF924C905DA`）。启动已安装程序后用 UIA 打开设置并截图核对平铺设置页、全宽对齐控件、增强边框与底部设置入口正常；UIA 确认内置提示词显示为“默认提示词”（不再出现“默认 · 默认”）并带内置说明，测试后已结束进程。
 - 真实窗口 GUI 全链路（拖放/导入→转写→规整→导出）、窗口拉伸/最大化、多 DPI、真实服务商 Key 的 G2 仍未验证，G2 待用户独立确认。CI 不运行真实 API 请求。
 
 ## 本轮原生 UI 与构建验证（2026-12-14，历史记录）
@@ -23,8 +23,8 @@
 - Windows GNU 锁定依赖离线验证：`cargo check -p mimo-ui --offline --locked --target x86_64-pc-windows-gnu` 通过且 0 warning；`cargo test --workspace --offline --locked --target x86_64-pc-windows-gnu` 通过，Core 224/224、UI 13/13；`cargo clippy --workspace --all-targets --offline --locked --target x86_64-pc-windows-gnu -- -D warnings` 通过；`cargo build --workspace --release --offline --locked --target x86_64-pc-windows-gnu` 通过。
 - Release EXE：`target/x86_64-pc-windows-gnu/release/mimo-asr-assistant.exe`，10,060,800 字节。旧 `target/G2/mimo-asr-assistant.exe` 保持 8,734,720 字节，未覆盖；两者哈希以本节下次更新时的实测为准。
 - 已启动新 Release EXE。辅助功能树确认原生窗口标题“听稿”、空态导入入口、转写/规整/提示词/MCP/通用设置页可打开；设置中密钥只呈现配置状态，本次未输入或保存密钥。窗口截图接口返回“hidden or unrendered”，因此配色、排版和图标视觉效果未能截图核验。
-- 2026-12-14 当时尚未实测：真实文件选择与拖放、转写/规整/导出完整 GUI 链路、窗口拉伸、多显示器 DPI、托盘恢复、长文本帧时间、空闲 CPU/内存、AccessKit 屏幕阅读器体验以及 MSVC runner 上的 CI 结果。当时本机 `cargo audit 0.22.2 --deny warnings` 加载 1,644 条公告并扫描 468 个锁定依赖，以退出码 1 结束：发现 `chrono 0.4.46`、`zbus_names 4.3.5`、`zvariant 5.15.1`、`zvariant_derive 5.15.1` 四条 unmaintained 公告，同时 crates.io 撤回状态检查多次超时；**该旧审计结论已撤销**，2026-12-15 Windows CI run #38 已按 Windows 目标通过 RustSec，见上方。
-- 2026-12-14 当时 `.github/workflows/ci.yml` 已改为原生 workspace 检查、RustSec 审计和 CI NSIS `setup.exe` 安装器，package job 等待 Rust 检查与安全审计通过；当时尚未推送或在 GitHub runner 上执行、`setup.exe` 尚未生成或发布（**该状态已撤销**：2026-12-15 run #38 已通过并产出、上传 `setup.exe` artifact，未发布 Release）。G2 尚未通过，仍需用户独立确认；真实服务商 Key 流程不以本地单测或代码存在替代。
+- 2026-12-14 当时尚未实测：真实文件选择与拖放、转写/规整/导出完整 GUI 链路、窗口拉伸、多显示器 DPI、托盘恢复、长文本帧时间、空闲 CPU/内存、AccessKit 屏幕阅读器体验以及 MSVC runner 上的 CI 结果。当时本机 `cargo audit 0.22.2 --deny warnings` 加载 1,644 条公告并扫描 468 个锁定依赖，以退出码 1 结束：发现 `chrono 0.4.46`、`zbus_names 4.3.5`、`zvariant 5.15.1`、`zvariant_derive 5.15.1` 四条 unmaintained 公告，同时 crates.io 撤回状态检查多次超时；**该旧审计结论已撤销**，2026-12-15 Windows CI run #39 已按 Windows 目标通过 RustSec，见上方。
+- 2026-12-14 当时 `.github/workflows/ci.yml` 已改为原生 workspace 检查、RustSec 审计和 CI NSIS `setup.exe` 安装器，package job 等待 Rust 检查与安全审计通过；当时尚未推送或在 GitHub runner 上执行、`setup.exe` 尚未生成或发布（**该状态已撤销**：2026-12-15 run #39 已通过并产出、上传 `setup.exe` artifact，未发布 Release）。G2 尚未通过，仍需用户独立确认；真实服务商 Key 流程不以本地单测或代码存在替代。
 
 ## 前序迁移验证（历史记录）
 
