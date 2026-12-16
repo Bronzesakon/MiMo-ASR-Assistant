@@ -197,6 +197,7 @@ mod tests {
             api_key: crate::config_store::SecretString::new(String::new()),
             model: BAILIAN_QWEN.into(),
             language: None,
+            language_hints: Vec::new(),
         };
         assert!(is_bailian(&params));
         params.base_url = "https://example.com/v1".into();

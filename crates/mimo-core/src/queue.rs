@@ -18,7 +18,7 @@ type Reply = Result<Receipt, String>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportItem { pub path: String, pub size: u64, pub duration: f64 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubmitItem { pub id: String, pub path: String, pub output_dir: String }
+pub struct SubmitItem { pub id: String, pub path: String, pub output_dir: String, pub language_hints: Option<Vec<String>> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -34,7 +34,7 @@ pub enum Command {
     Submit(Vec<SubmitItem>),
     TaskPause { id: String },
     TaskResume { id: String },
-    TaskRetry { id: String },
+    TaskRetry { id: String, language: Option<String>, language_hints: Option<Vec<String>> },
     TaskCancel { id: String },
     Remove { id: String },
     Polish { id: String, prompt_id: Option<String> },
@@ -64,7 +64,7 @@ fn operation(polish: bool) -> TaskOperation { if polish { TaskOperation::Polish 
 fn event_operation(polish: bool) -> crate::state::TaskOperation {
     if polish { crate::state::TaskOperation::Polish } else { crate::state::TaskOperation::Transcription }
 }
-struct AdmissionItem { id: Option<String>, path: String, output_dir: Option<String>, size: u64, duration: f64 }
+struct AdmissionItem { id: Option<String>, path: String, output_dir: Option<String>, language_hints: Option<Vec<String>>, size: u64, duration: f64 }
 struct Job { id: String, resume: bool, prompt: Option<String> }
 struct Queue { files: Vec<TaskRecord>, pending: VecDeque<Job>, running: Vec<String>, limit: usize }
 impl Queue {
@@ -100,7 +100,7 @@ impl Queue {
             if manual && !crate::constants::IMPORT_EXTENSIONS.iter().any(|ext| name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext))) {
                 return Err("不支持的文件格式".into());
             }
-            let file = TaskRecord::admitted(id, source, name.to_owned(), path, input.size, input.duration, input.output_dir.clone());
+            let file = TaskRecord::admitted(id, source, name.to_owned(), path, input.size, input.duration, input.output_dir.clone(), input.language_hints.clone());
             rows.push(AdmissionReceipt { summary: file.summary(), duplicate: None });
             new.push(file);
         }
@@ -118,7 +118,10 @@ impl Queue {
             let file = &mut self.files[index];
             let polish = job.prompt.is_some();
             let run = business::next_id();
-            let params = match parameters(app, polish, job.resume.then_some(file.model.as_deref().unwrap_or_default())).await {
+            let resume_model = job.resume.then_some(file.model.clone().unwrap_or_default());
+            let language = file.language.clone().unwrap_or_else(|| "auto".into());
+            let hints = file.language_hints.clone().unwrap_or_default();
+            let params = match parameters(app, polish, resume_model.as_deref(), &language, &hints).await {
                 Ok(params) => params,
                 Err(msg) => {
                     file.fail(polish); file.error = Some(msg);
@@ -233,9 +236,21 @@ impl Queue {
         if polish { file.polish_stage = Some(PolishStage::Idle); }
         Ok(())
     }
-    async fn schedule(&mut self, app: &Arc<AppState>, id: &str, resume: bool) -> Reply {
+    async fn schedule(&mut self, app: &Arc<AppState>, id: &str, resume: bool, language: Option<String>, language_hints: Option<Vec<String>>) -> Reply {
         let index = self.find(id)?;
-        parameters(app, false, resume.then_some(self.files[index].model.as_deref().unwrap_or_default())).await?;
+        let (model, current_language, current_hints) = {
+            let file = &self.files[index];
+            (resume.then_some(file.model.clone().unwrap_or_default()),
+             file.language.clone().unwrap_or_else(|| "auto".into()),
+             file.language_hints.clone().unwrap_or_default())
+        };
+        let selected_language = if resume { current_language } else { language.unwrap_or(current_language) };
+        let selected_hints = if resume { current_hints } else { language_hints.unwrap_or(current_hints) };
+        parameters(app, false, model.as_deref(), &selected_language, &selected_hints).await?;
+        if !resume {
+            self.files[index].language = Some(selected_language);
+            self.files[index].language_hints = (!selected_hints.is_empty()).then_some(selected_hints);
+        }
         self.enqueue(index, resume, None)?;
         self.pump(app).await;
         Ok(Receipt::Task(self.files[index].summary()))
@@ -256,22 +271,29 @@ impl Queue {
             Command::PromptSort(ids) => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Sort(ids)).await?)),
             Command::SettingsReload => Ok(Receipt::SettingsReloaded),
             Command::Import(files) => {
-                let items = files.into_iter().map(|item| AdmissionItem { id: None, path: item.path, output_dir: None, size: item.size, duration: item.duration }).collect::<Vec<_>>();
+                let items = files.into_iter().map(|item| AdmissionItem { id: None, path: item.path, output_dir: None, language_hints: None, size: item.size, duration: item.duration }).collect::<Vec<_>>();
                 let mut rows = self.admit_items(&items, TaskSource::Manual)?;
                 self.pump(app).await;
                 for row in &mut rows { if row.duplicate != Some(true) { row.summary = self.files[self.find(&row.summary.id)?].summary(); } }
                 Ok(Receipt::Admissions(rows))
             }
             Command::Submit(files) => {
-                parameters(app, false, None).await?;
-                let items = files.into_iter().map(|item| AdmissionItem { id: Some(item.id), path: item.path, output_dir: Some(item.output_dir), size: 0, duration: 0.0 }).collect::<Vec<_>>();
+                let mut checked: Vec<Vec<String>> = Vec::new();
+                for item in &files {
+                    let hints = item.language_hints.clone().unwrap_or_default();
+                    if hints.is_empty() || checked.contains(&hints) { continue; }
+                    parameters(app, false, None, "auto", &hints).await?;
+                    checked.push(hints);
+                }
+                if checked.is_empty() { parameters(app, false, None, "auto", &[]).await?; }
+                let items = files.into_iter().map(|item| AdmissionItem { id: Some(item.id), path: item.path, output_dir: Some(item.output_dir), language_hints: item.language_hints, size: 0, duration: 0.0 }).collect::<Vec<_>>();
                 let mut rows = self.admit_items(&items, TaskSource::Mcp)?;
                 self.pump(app).await;
                 for row in &mut rows { if row.duplicate != Some(true) { row.summary = self.files[self.find(&row.summary.id)?].summary(); } }
                 Ok(Receipt::Admissions(rows))
             }
-            Command::TaskRetry { id } => self.schedule(app, &id, false).await,
-            Command::TaskResume { id } => self.schedule(app, &id, true).await,
+            Command::TaskRetry { id, language, language_hints } => self.schedule(app, &id, false, language, language_hints).await,
+            Command::TaskResume { id } => self.schedule(app, &id, true, None, None).await,
             Command::TaskPause { id } => {
                 let index = self.find(&id)?;
                 let file = &self.files[index];
@@ -303,7 +325,7 @@ impl Queue {
                 if self.files[index].is_active() || self.files[index].transcription.as_deref().unwrap_or_default().is_empty() {
                     return Err("暂无可规整的转写结果".into());
                 }
-                parameters(app, true, None).await?;
+                parameters(app, true, None, "auto", &[]).await?;
                 let document = app.prompts.load().await?;
                 let prompt_id = prompt_id.unwrap_or(document.selected_prompt_id);
                 let document = app.prompts.select(&prompt_id).await?;
@@ -321,30 +343,44 @@ fn required_text(value: Option<&str>) -> Result<&str, String> {
 }
 fn path_key(path: &str) -> String { path.replace('\\', "/").to_lowercase() }
 
-async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>) -> Result<ApiParams, String> {
+async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, language: &str, language_hints: &[String]) -> Result<ApiParams, String> {
     let runtime = app.config.runtime_settings();
     let cfg = runtime.config;
     let business = runtime.business;
     let credentials = runtime.credentials;
     let provider_id = if polish { &cfg.polish_provider } else { &cfg.asr_provider };
-    if if polish { provider_id == provider::BAILIAN } else { resume.map_or(business.provider == "qwen", |model| model == FLASH) } {
+    let qwen = if polish { provider_id == provider::BAILIAN } else { resume.map_or(business.provider == "qwen", |model| model == FLASH) };
+    if qwen {
+        let hints = if polish { &[][..] } else { language_hints };
+        if !polish {
+            let mut options = business.qwen.clone();
+            options.language_hints = hints.to_vec();
+            options.validate()?;
+        }
         let api_key = credentials.qwen_key().cloned().unwrap_or_default();
-        if api_key.is_empty() { return Err("请先配置百炼 API Key".into()); }
+        if api_key.expose().trim().is_empty() { return Err("请先配置百炼 API Key".into()); }
         return Ok(ApiParams {
             base_url: String::new(), api_key,
             model: if polish { provider::BAILIAN_QWEN } else { FLASH }.into(), language: Some("auto".into()),
+            language_hints: hints.to_vec(),
         });
     }
-    let (base_url, api_key) = if let Some(provider) = cfg.custom_providers.iter().find(|provider| polish && provider_id.strip_prefix("custom_") == Some(provider.id.as_str())) {
-        (provider.base_url.clone(), credentials.custom_provider_key(&provider.id).cloned().unwrap_or_default())
+    if !polish && !language_hints.is_empty() { return Err("当前转写模型不支持语种提示".into()); }
+    let (provider_name, base_url, api_key) = if let Some(provider) = cfg.custom_providers.iter().find(|provider| polish && provider_id.strip_prefix("custom_") == Some(provider.id.as_str())) {
+        (provider.name.clone(), provider.base_url.clone(), credentials.custom_provider_key(&provider.id).cloned().unwrap_or_default())
     } else {
         let provider = provider::get_providers().into_iter().find(|provider| &provider.id == provider_id).ok_or("请选择服务商")?;
-        (provider.base_url, credentials.provider_key(provider_id).cloned().unwrap_or_default())
+        (provider.name, provider.base_url, credentials.provider_key(provider_id).cloned().unwrap_or_default())
     };
-    if api_key.expose().trim().is_empty() { return Err("请先配置服务商 API Key".into()); }
+    if api_key.expose().trim().is_empty() {
+        let model = if polish { &cfg.polish_model } else { &cfg.transcription_model };
+        return Err(format!("请先配置 {provider_name} 的 API Key（当前模型：{model}）"));
+    }
     Ok(ApiParams {
         base_url, api_key,
-        model: if polish { cfg.polish_model } else { cfg.transcription_model }, language: Some("auto".into()),
+        model: if polish { cfg.polish_model } else { cfg.transcription_model },
+        language: Some(if polish || language.trim().is_empty() { "auto" } else { language }.to_owned()),
+        language_hints: Vec::new(),
     })
 }
 const FLASH: &str = "qwen-audio-3.1-asr-flash";

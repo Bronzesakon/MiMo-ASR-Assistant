@@ -44,6 +44,32 @@ enum Message {
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
+struct LanguageDialog {
+    file_id: String,
+    provider: String,
+    speaker: bool,
+    hints: Vec<String>,
+    language: String,
+}
+
+fn language_label(code: &str) -> &'static str {
+    match code {
+        "zh" => "中文", "en" => "英语", "ja" => "日语", "ko" => "韩语", "vi" => "越南语",
+        "th" => "泰语", "id" => "印度尼西亚语", "ms" => "马来语", "tl" => "菲律宾语", "hi" => "印地语",
+        "ar" => "阿拉伯语", "fr" => "法语", "de" => "德语", "es" => "西班牙语", "pt" => "葡萄牙语",
+        "ru" => "俄语", "it" => "意大利语", "nl" => "荷兰语", "sv" => "瑞典语", "da" => "丹麦语",
+        "fi" => "芬兰语", "no" => "挪威语", "el" => "希腊语", "pl" => "波兰语", "cs" => "捷克语",
+        "hu" => "匈牙利语", "ro" => "罗马尼亚语", "bg" => "保加利亚语", "hr" => "克罗地亚语", "sk" => "斯洛伐克语",
+        "tr" => "土耳其语", "fa" => "波斯语", "mr" => "马拉地语", "ml" => "马拉雅拉姆语", "ne" => "尼泊尔语",
+        "ky" => "吉尔吉斯语", "az" => "阿塞拜疆语", "ka" => "格鲁吉亚语", "hy" => "亚美尼亚语", "sl" => "斯洛文尼亚语",
+        "sq" => "阿尔巴尼亚语", "et" => "爱沙尼亚语", "lv" => "拉脱维亚语", "lt" => "立陶宛语", "ca" => "加泰罗尼亚语",
+        "eu" => "巴斯克语", "gl" => "加利西亚语", "or" => "奥里亚语", "dv" => "迪维希语", "as" => "阿萨姆语",
+        "kmr" => "北库尔德语", "tig" => "提格利尼亚语", "fy" => "西弗里斯兰语", "ba" => "巴什基尔语",
+        "be" => "白俄罗斯语", "tt" => "鞑靼语", "ia" => "国际语", "mhr" => "草原马里语", "tok" => "道本语",
+        _ => "其他语言",
+    }
+}
+
 pub struct App {
     core: Arc<AppState>,
     tx: mpsc::Sender<Message>,
@@ -65,6 +91,7 @@ pub struct App {
     settings_open: bool,
     settings_loading: bool,
     pending_key_provider: Option<String>,
+    language_dialog: Option<LanguageDialog>,
     file_list: FileList,
     workspace: Workspace,
     pending: bool,
@@ -261,6 +288,7 @@ impl App {
             settings_open: false,
             settings_loading: true,
             pending_key_provider: None,
+            language_dialog: None,
             file_list: FileList::default(),
             workspace: Workspace::default(),
             pending: false,
@@ -424,6 +452,158 @@ impl App {
         });
     }
 
+    fn open_language_dialog(&mut self, ctx: &egui::Context, id: &str) {
+        if id.is_empty() { return; }
+        let snapshot = mimo_core::business_snapshot(self.core.clone());
+        let provider = snapshot.provider;
+        let speaker = provider == "qwen" && snapshot.qwen.speaker_diarization_enabled;
+        self.language_dialog = Some(LanguageDialog {
+            file_id: id.to_owned(),
+            provider,
+            speaker,
+            hints: Vec::new(),
+            language: "auto".into(),
+        });
+        ctx.request_repaint();
+    }
+
+    fn show_language_dialog(&mut self, ctx: &egui::Context) {
+        if self.language_dialog.is_none() { return; }
+        let screen = ctx.content_rect();
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut start = false;
+        let pending = self.pending;
+        if !close {
+            let backdrop = egui::Area::new(egui::Id::unique("language-dialog-backdrop"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
+                    response
+                });
+            if backdrop.inner.clicked() { close = true; }
+        }
+        if !close {
+            egui::Area::new(egui::Id::unique("language-dialog"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let p = design::current_palette(ui);
+                    let Some(dialog) = self.language_dialog.as_mut() else { return; };
+                    if dialog.speaker { dialog.hints.clear(); }
+                    let qwen = dialog.provider == "qwen";
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(design::RADIUS_LG))
+                        .shadow(egui::Shadow {
+                            offset: [0, 12],
+                            blur: 40,
+                            spread: 0,
+                            color: Color32::from_black_alpha(90),
+                        })
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(if qwen { 420.0 } else { 260.0 });
+                            ui.label(
+                                RichText::new(if qwen { "指定语种提示" } else { "指定语言（单选）" })
+                                    .size(14.0).strong().color(p.text),
+                            );
+                            ui.add_space(8.0);
+                            if qwen {
+                                ui.label(
+                                    RichText::new(if dialog.speaker {
+                                        "已启用分离说话人，语种提示不可用；本次将自动识别。"
+                                    } else {
+                                        "可不选（自动识别），或最多选择 4 个语种提示。"
+                                    }).size(11.0).color(p.text_tertiary),
+                                );
+                                ui.add_space(8.0);
+                                let mut hints = dialog.hints.clone();
+                                ui.horizontal(|ui| {
+                                    let clear = components::secondary(ui, "自动识别").clicked();
+                                    if clear { hints.clear(); }
+                                    ui.label(
+                                        RichText::new(format!("已选 {}/4", hints.len()))
+                                            .size(11.0).color(p.text_tertiary),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                let speaker = dialog.speaker;
+                                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                    egui::Grid::new("language-hints-grid")
+                                        .num_columns(2)
+                                        .spacing([16.0, 6.0])
+                                        .show(ui, |ui| {
+                                            for (index, code) in mimo_core::QWEN_LANGUAGES.iter().enumerate() {
+                                                let mut checked = hints.iter().any(|item| item == code);
+                                                let enabled = !speaker && (checked || hints.len() < 4);
+                                                let changed = ui.add_enabled(
+                                                    enabled,
+                                                    egui::Checkbox::new(
+                                                        &mut checked,
+                                                        format!("{} ({code})", language_label(code)),
+                                                    ),
+                                                ).changed();
+                                                if changed {
+                                                    if checked { hints.push((*code).to_owned()); }
+                                                    else { hints.retain(|item| item != code); }
+                                                }
+                                                if index % 2 == 1 { ui.end_row(); }
+                                            }
+                                        });
+                                });
+                                dialog.hints = hints;
+                            } else {
+                                ui.label(
+                                    RichText::new("选择本次转写使用的语言。")
+                                        .size(11.0).color(p.text_tertiary),
+                                );
+                                ui.add_space(8.0);
+                                for (code, label) in [("auto", "自动检测"), ("zh", "中文"), ("en", "英文"), ("ja", "日文")] {
+                                    let selected = dialog.language == code;
+                                    if ui.add_sized(
+                                        [ui.available_width(), 32.0],
+                                        egui::Button::new(RichText::new(label).size(12.0).color(p.text))
+                                            .selected(selected),
+                                    ).clicked() {
+                                        dialog.language = code.to_owned();
+                                    }
+                                }
+                            }
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = design::SPACE_2;
+                                    let start_clicked = ui.add_enabled_ui(!pending, |ui| {
+                                        components::primary(ui, "开始转写")
+                                    }).inner.clicked();
+                                    if start_clicked { start = true; }
+                                    if components::secondary(ui, "取消").clicked() { close = true; }
+                                });
+                            });
+                        });
+                });
+        }
+        if close {
+            self.language_dialog = None;
+        } else if start {
+            if let Some(dialog) = self.language_dialog.take() {
+                let (language, language_hints) = if dialog.provider == "qwen" {
+                    (None, Some(dialog.hints))
+                } else {
+                    (Some(dialog.language), None)
+                };
+                self.action(ctx, Command::TaskRetry {
+                    id: dialog.file_id,
+                    language,
+                    language_hints,
+                });
+            }
+        }
+    }
+
     fn open_settings(&mut self, ctx: &egui::Context, provider: Option<String>) {
         self.settings_open = true;
         if let Some(provider) = provider {
@@ -520,7 +700,7 @@ impl App {
                         {
                             continue;
                         }
-                        self.action(ctx, Command::TaskRetry { id });
+                        self.open_language_dialog(ctx, &id);
                     }
                 },
                 ListAction::Polish(id) => self.action(ctx, Command::Polish { id, prompt_id: None }),
@@ -552,10 +732,14 @@ impl App {
                 }
                 WorkspaceAction::Task(op) => {
                     let id = self.selected.clone();
+                    if matches!(op, WorkspaceTaskAction::Retry) {
+                        self.open_language_dialog(ctx, &id);
+                        continue;
+                    }
                     let command = match op {
                         WorkspaceTaskAction::Pause => Command::TaskPause { id },
                         WorkspaceTaskAction::Resume => Command::TaskResume { id },
-                        WorkspaceTaskAction::Retry => Command::TaskRetry { id },
+                        WorkspaceTaskAction::Retry => continue,
                         WorkspaceTaskAction::Cancel => Command::TaskCancel { id },
                     };
                     self.action(ctx, command);
@@ -945,5 +1129,18 @@ impl eframe::App for App {
             });
 
         self.render_toast(&ctx, &p);
+        self.show_language_dialog(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_qwen_language_has_a_display_label() {
+        for code in mimo_core::QWEN_LANGUAGES {
+            assert_ne!(language_label(code), "其他语言", "{code}");
+        }
     }
 }

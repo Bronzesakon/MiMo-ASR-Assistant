@@ -16,7 +16,6 @@ pub fn list() -> Value {
     let boolean=json!({"type":"boolean"});
     let options=json!({"type":"object","additionalProperties":false,"properties":{
         "speaker_diarization_enabled":boolean,"keep_dialect":boolean,
-        "language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4},
         "vocabulary_id":{"type":"string"},"vocabulary":{"type":"object","maxProperties":2000,"additionalProperties":{"enum":[1,2,3,4,5,50]}},
         "context":{"type":"array","maxItems":5,"items":{"type":"object","required":["user"],"additionalProperties":false,"properties":{"user":string,"assistant":{"type":"string"}}}}
     }});
@@ -26,7 +25,7 @@ pub fn list() -> Value {
         tool("configure","单次修改一个设置。qwen 接受局部参数，多字段在本机确认。切换服务商即选择其固定转写模型。",json!({"provider":{"enum":["mimo","qwen"]},"mimo_provider":{"enum":["mimo-api","mimo-token-plan"]},"qwen":options,"rpm":{"type":"integer","minimum":1,"maximum":90},"concurrency":{"type":"integer","minimum":1,"maximum":8},"slice_seconds":{"enum":crate::constants::SLICE_SECONDS_OPTIONS},"polish":{"type":"object","properties":{"provider":string,"model":string},"required":["provider","model"],"additionalProperties":false}}),&[]),
         tool("set_key","在应用内请求用户填写指定服务商的密钥。禁止在对话或参数中提供密钥。",json!({"provider":{"enum":["qwen","mimo-api","mimo-token-plan"]}}),&["provider"]),
         tool("queue","查看运行与排队任务",json!({}),&[]),
-        tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string}),&["paths","output_dir"]),
+        tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，可传按批次的语种提示，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string,"language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4}}),&["paths","output_dir"]),
         tool("task","控制一个任务",json!({"id":string,"action":{"enum":["pause","resume","cancel","retry"]}}),&["id","action"]),
         tool("records","不传 id 列出记录，传 id 获取全文、时间轴、分片、用量和文件",id.clone(),&[]),
         tool("wait","等待转写及自动导出，超时不取消任务",json!({"id":string,"timeout_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["id"]),
@@ -100,7 +99,7 @@ fn task_command(args:&Value)->Result<Command,String>{
     match args["action"].as_str(){
         Some("pause")=>Ok(Command::TaskPause{id}),
         Some("resume")=>Ok(Command::TaskResume{id}),
-        Some("retry")=>Ok(Command::TaskRetry{id}),
+        Some("retry")=>Ok(Command::TaskRetry{id,language:None,language_hints:None}),
         Some("cancel")=>Ok(Command::TaskCancel{id}),
         _=>Err("当前任务状态不支持此操作".into()),
     }
@@ -158,12 +157,14 @@ async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,
     let paths=args["paths"].as_array().ok_or("缺少音视频文件")?;
     if paths.len()>crate::constants::MAX_IMPORT_BATCH{return Err("超出单次导入上限".into());}
     let output_dir=args["output_dir"].as_str().ok_or("缺少输出目录")?;
+    let language_hints:Option<Vec<String>>=args.get("language_hints").map(|value|serde_json::from_value(value.clone()).map_err(|_|"无效语种提示".to_string())).transpose()?;
+    let language_hints=language_hints.filter(|hints|!hints.is_empty());
     let mut results=vec![Value::Null;paths.len()];
     let mut items=Vec::new();
     let mut indices=Vec::new();
     for(i,path) in paths.iter().enumerate(){
         match outputs::prepare(cwd,path.as_str().ok_or("无效文件名")?,Some(output_dir)){
-            Ok((path,dir))=>{indices.push(i);items.push(SubmitItem{id:business::next_id(),path,output_dir:dir});}
+            Ok((path,dir))=>{indices.push(i);items.push(SubmitItem{id:business::next_id(),path,output_dir:dir,language_hints:language_hints.clone()});}
             Err(_)=>results[i]=json!({"status":"rejected","error":"请检查输入文件是否存在以及输出目录是否可用"}),
         }
     }
@@ -244,8 +245,12 @@ mod tests {
         assert!(validate(&schema("configure"),&json!({"qwen":{"base_url":"https://example.com/v1"}})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"region":"cn-beijing"}})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"workspace_id":"ws-test"}})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen":{"language_hints":["zh"]}})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out"})).is_ok());
+        assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());
+        assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["xx"]})).is_err());
+        assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en","ja","ko","fr"]})).is_err());
         assert!(validate(&schema("wait"),&json!({"id":"a","timeout_seconds":31})).is_err());
     }
 }

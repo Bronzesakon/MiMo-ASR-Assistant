@@ -724,7 +724,7 @@ fn strip_legacy_settings_fields(value: &mut Value) {
         business.remove(field);
     }
     if let Some(qwen) = business.get_mut("qwen").and_then(Value::as_object_mut) {
-        for field in ["region", "workspace_id", "base_url", "sse"] {
+        for field in ["region", "workspace_id", "base_url", "sse", "language_hints"] {
             qwen.remove(field);
         }
     }
@@ -952,7 +952,6 @@ fn business_typed_conflict(
         || patch.qwen.as_ref().is_some_and(|patch| {
             typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
                 || typed_field_conflict(&current.qwen.keep_dialect, &base.qwen.keep_dialect, patch.keep_dialect.as_ref())
-                || typed_field_conflict(&current.qwen.language_hints, &base.qwen.language_hints, patch.language_hints.as_ref())
                 || typed_field_conflict(&current.qwen.vocabulary, &base.qwen.vocabulary, patch.vocabulary.as_ref())
                 || typed_field_conflict(&current.qwen.vocabulary_id, &base.qwen.vocabulary_id, patch.vocabulary_id.as_ref())
                 || typed_field_conflict(&current.qwen.context, &base.qwen.context, patch.context.as_ref())
@@ -978,7 +977,6 @@ fn apply_business_typed_patch(
         let options = &mut doc.business.qwen;
         if let Some(value) = qwen.speaker_diarization_enabled { options.speaker_diarization_enabled = value; }
         if let Some(value) = qwen.keep_dialect { options.keep_dialect = value; }
-        if let Some(value) = &qwen.language_hints { options.language_hints.clone_from(value); }
         if let Some(value) = &qwen.vocabulary { options.vocabulary.clone_from(value); }
         if let Some(value) = &qwen.vocabulary_id { options.vocabulary_id.clone_from(value); }
         if let Some(value) = &qwen.context { options.context.clone_from(value); }
@@ -1235,7 +1233,7 @@ mod tests {
 
     #[test]
     fn business_patch_rejects_removed_connection_workspace_and_sse_fields() {
-        for removed in ["region", "workspace_id", "base_url", "sse"] {
+        for removed in ["region", "workspace_id", "base_url", "sse", "language_hints"] {
             let mut doc = SettingsDocument::default_doc();
             let mut patch = serde_json::json!({"qwen": {}});
             patch["qwen"]
@@ -1268,7 +1266,8 @@ mod tests {
                     "workspace_id": "ws-test",
                     "base_url": "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1",
                     "keep_dialect": true,
-                    "sse": false
+                    "sse": false,
+                    "language_hints": ["zh"]
                 }
             }
         });
@@ -1279,7 +1278,7 @@ mod tests {
         for field in ["workspace", "output_dir"] {
             assert!(serialized["business"].get(field).is_none());
         }
-        for field in ["region", "workspace_id", "base_url", "sse"] {
+        for field in ["region", "workspace_id", "base_url", "sse", "language_hints"] {
             assert!(serialized["business"]["qwen"].get(field).is_none());
         }
 
@@ -1307,7 +1306,8 @@ mod tests {
                     "workspace_id": "ws-old",
                     "base_url": "https://ws-old.cn-beijing.maas.aliyuncs.com/api/v1",
                     "vocabulary_id": "v1",
-                    "sse": false
+                    "sse": false,
+                    "language_hints": ["zh", "en"]
                 }
             },
             "credentials": {"qwen_key": "test-key"}
@@ -1320,6 +1320,7 @@ mod tests {
         assert!(snapshot.credentials.qwen_configured);
         let runtime = repo.runtime_settings();
         assert_eq!(runtime.business.qwen.vocabulary_id, "v1");
+        assert!(runtime.business.qwen.language_hints.is_empty());
         assert_eq!(runtime.credentials.qwen_key().unwrap().expose(), "test-key");
         repo.set_theme(4, "dark".into()).await.unwrap();
     }
@@ -1337,6 +1338,7 @@ mod tests {
         future["business"]["qwen"]["base_url"] =
             serde_json::json!("https://ws-future.cn-beijing.maas.aliyuncs.com/api/v1");
         future["business"]["qwen"]["sse"] = serde_json::json!(false);
+        future["business"]["qwen"]["language_hints"] = serde_json::json!(["zh"]);
         std::fs::write(&path, encrypted_document(&future)).unwrap();
         let before = std::fs::read(&path).unwrap();
         let repo = SettingsRepository::init(&paths);

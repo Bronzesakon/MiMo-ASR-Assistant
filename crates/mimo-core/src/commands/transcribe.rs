@@ -522,6 +522,7 @@ pub async fn process_and_transcribe(
     crate::info!("[{}] process_and_transcribe 开始", file_name);
 
     let op = operation;
+    let language_hints = api_params.language_hints.clone();
     let config: api::ApiConfig = api_params.into();
     let limiter = &handle.asr;
     let registry = &handle.registry;
@@ -542,13 +543,15 @@ pub async fn process_and_transcribe(
     let envelope = Envelope::new(handle.clone(), &file_id, op, &run_id, generation);
 
     let prepared = (|| -> Result<_,String> {
-        let settings=crate::business::load(&handle)?;
-        let flash = match settings.provider.as_str() {
+        let crate::business::Settings { provider, qwen, qwen_key, slice_seconds, .. } = crate::business::load(&handle)?;
+        let mut options = qwen;
+        options.language_hints = language_hints;
+        let flash = match provider.as_str() {
             "mimo" => None,
-            "qwen" => Some(qwen::Session::new(settings.qwen, settings.qwen_key)?),
+            "qwen" => Some(qwen::Session::new(options, qwen_key)?),
             _ => return Err("无效的转写服务商".into()),
         };
-        Ok((flash, settings.slice_seconds))
+        Ok((flash, slice_seconds))
     })();
     let (mut flash,slice_sec)=match prepared {
         Ok(p)=>p,

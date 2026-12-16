@@ -34,8 +34,6 @@ pub struct QwenOptionsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_dialect: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub language_hints: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<std::collections::BTreeMap<String, u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vocabulary_id: Option<String>,
@@ -46,7 +44,7 @@ pub struct QwenOptionsPatch {
 impl QwenOptionsPatch {
     pub fn is_empty(&self) -> bool {
         self.speaker_diarization_enabled.is_none() && self.keep_dialect.is_none()
-            && self.language_hints.is_none() && self.vocabulary.is_none() && self.vocabulary_id.is_none()
+            && self.vocabulary.is_none() && self.vocabulary_id.is_none()
             && self.context.is_none()
     }
 }
@@ -348,6 +346,7 @@ mod tests {
             r#"{"base_url":"https://maas.qianwenaiapi.com/api/v1"}"#,
             r#"{"region":"cn-beijing"}"#,
             r#"{"workspace_id":"ws-test"}"#,
+            r#"{"language_hints":["zh"]}"#,
         ] {
             assert!(serde_json::from_str::<QwenOptionsPatch>(removed).is_err());
         }

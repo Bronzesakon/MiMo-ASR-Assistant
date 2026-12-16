@@ -19,9 +19,9 @@ fn official_endpoints_are_fixed_and_key_is_independent() {
     assert!(Session::new(options(),crate::config_store::SecretString::new(String::new())).is_err());
     assert!(Session::new(options(),crate::config_store::SecretString::new("key\r\nsecret".into())).is_err());
 
-    let retained: Options = serde_json::from_str(r#"{"speaker_diarization_enabled":true,"keep_dialect":false,"language_hints":["zh"],"vocabulary":{"词":50},"vocabulary_id":"v1","context":[{"user":"u","assistant":"a"}]}"#).unwrap();
+    let retained: Options = serde_json::from_str(r#"{"speaker_diarization_enabled":true,"keep_dialect":false,"vocabulary":{"词":50},"vocabulary_id":"v1","context":[{"user":"u","assistant":"a"}]}"#).unwrap();
     assert!(retained.speaker_diarization_enabled);
-    assert_eq!(retained.language_hints, vec!["zh"]);
+    assert!(retained.language_hints.is_empty());
     assert_eq!(retained.vocabulary.get("词"), Some(&50));
     assert_eq!(retained.vocabulary_id, "v1");
     assert_eq!(retained.context, vec![Context { user: "u".into(), assistant: "a".into() }]);
@@ -31,6 +31,7 @@ fn official_endpoints_are_fixed_and_key_is_independent() {
         r#"{"region":"ap-southeast-1"}"#,
         r#"{"workspace_id":"ws-test"}"#,
         r#"{"sse":false}"#,
+        r#"{"language_hints":["zh"]}"#,
         r#"{"region":"ap-southeast-1","workspace_id":"ws-test","base_url":"https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1"}"#,
     ] {
         assert!(serde_json::from_str::<Options>(legacy).is_err());
@@ -38,7 +39,7 @@ fn official_endpoints_are_fixed_and_key_is_independent() {
     assert!(serde_json::from_str::<Options>(r#"{"polish":true}"#).is_err());
     assert!(serde_json::from_str::<Options>(r#"{"context":[{"user":"abc","system":"x"}]}"#).is_err());
     let serialized = serde_json::to_string(&Options::default()).unwrap();
-    assert!(!serialized.contains("region") && !serialized.contains("workspace_id") && !serialized.contains("base_url") && !serialized.contains("\"sse\""));
+    assert!(!serialized.contains("region") && !serialized.contains("workspace_id") && !serialized.contains("base_url") && !serialized.contains("\"sse\"") && !serialized.contains("language_hints"));
 }
 
 #[test]
@@ -56,6 +57,7 @@ fn context_and_parameter_contract() {
     assert_eq!(m[2]["content"][0]["input_audio"]["data"],"data:audio/wav;base64,AAAA");
     assert_eq!(body["parameters"]["sample_rate"],"16000");
     assert_eq!(body["parameters"]["vocabulary"]["词"],50);
+    assert_eq!(body["parameters"]["language_hints"], json!(["zh","en"]));
     o.context[0].user.push('字');assert!(o.validate().is_err());
     o.context=vec![Context{user:"x".into(),assistant:String::new()};6];assert!(o.validate().is_err());
     o.context.clear();o.speaker_diarization_enabled=true;assert!(o.validate().is_err());

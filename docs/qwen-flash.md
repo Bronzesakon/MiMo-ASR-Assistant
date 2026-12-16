@@ -13,7 +13,7 @@ Phase 2 的设置窗口支持选择转写服务、密钥和说话人分离，并
 | 同步及 SSE | `X-DashScope-SSE: enable` 仍可能返回 application/json。SSE 的 `output.text` 是累计量；`output.sentence` 是当前句，`sentence_id` 从 1 起，`sentence_end` 前 `end_time` 可空 | 按响应类型解析，修订覆盖旧值，不能逐帧追加，不能把未完成帧当成功；同一请求的 usage 不逐帧累加。前后端均固定启用 SSE（请求始终携带 `X-DashScope-SSE: enable`），设置与 MCP 不再提供 `sse` 字段或关闭开关 |
 | 说话人 | `speaker_diarization_enabled` 默认 false。开启后 `output.sentences[]` 含历史和当前句，结构与 `output.sentence` 一致；两者及各自 `words[]` 均可有 `speaker_id`，关闭时可省略或 null。0 是有效编号 | 分片序号 + 片起止时间 + 片内 ID；不合并不同请求的人物身份。关闭分离时不伪造标签 |
 | 时间轴 | 句、词 `begin_time/end_time` 为毫秒，词含 `text`、`punctuation`；未分离以 `fixed` 判断词时间稳定性 | 词、句加实际片起点，重叠区仅保留一次；保留分片原始范围；同步若只返回当前句，不能编造历史句时间 |
-| 方言与语种 | `keep_dialect` 默认 false 转普通话，true 保留表达；`language_hints` 可省略自动识别，最多 4 个。分离时两者均失效 | UI 明示互斥并禁用，冲突请求拒绝。方言通过中文或自动识别，不虚构单独方言代码 |
+| 方言与语种 | `keep_dialect` 默认 false 转普通话，true 保留表达；`language_hints` 由点击文件“转写”时的弹窗按任务选择，可省略（自动识别），最多 4 个；不再属于全局设置或 MCP `configure`。分离说话人时两者均失效 | UI 按文件提供选择并明示互斥，冲突请求拒绝。方言通过中文或自动识别，不虚构单独方言代码 |
 | 原生润色 | 官方说明可整理语气词、重复与自我纠正。HTTP 参数表无独立润色字段，也没声明每次必然改写 | 模型自动处理，不能承诺逐字原声或做开关 A/B。仅可对照人工原稿观察；与另行启动的 MiMo 规整区分 |
 | 热词 | `vocabulary` 对象，权重 1–5 或 50，超级热词最多 50；`vocabulary_id` 引用预编译表（账号共享最多 50 表）。每表/请求最多 2000 个，合并超限随机取 2000。非纯 ASCII 含空格≤15 字符，纯 ASCII ≤7 段 | 校验即时词和权重，提示合并限制，不能凭 ID 推断远端词数 |
 | 上下文 | `user` 的 `input_text` 先于可选 `assistant` 的 `text`，各至多 5 条，每轮合计 ≤400 字符；超出会被截断 | 逐轮校验，不静默截断 |

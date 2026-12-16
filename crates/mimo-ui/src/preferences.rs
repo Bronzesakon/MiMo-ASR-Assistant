@@ -192,7 +192,6 @@ pub struct Preferences {
     key_visible: HashMap<String, bool>,
     qwen_speaker: bool,
     qwen_keep_dialect: bool,
-    qwen_lang_hints: String,
     qwen_vocabulary_text: String,
     qwen_vocabulary_id: String,
     qwen_context: Vec<(String, String)>,
@@ -259,7 +258,7 @@ impl Preferences {
             revision:cfg.revision, theme_value:Some(cfg.config.theme.clone()), theme_draft:cfg.config.theme.clone(),
             asr_provider:cfg.config.asr_provider.clone(), base_asr_provider:cfg.config.asr_provider.clone(), asr_model:cfg.config.transcription_model.clone(), business_provider:business.provider.clone(), polish_provider:cfg.config.polish_provider.clone(), base_polish_provider:cfg.config.polish_provider.clone(), polish_model:cfg.config.polish_model.clone(), base_polish_model:cfg.config.polish_model.clone(),
             logging:cfg.config.logging_enabled, base_logging:cfg.config.logging_enabled, base_business, base_qwen, qwen_key_configured:business.qwen_configured, qwen_key_input:String::new(), key_provider_focus:None, provider_keys, key_inputs:HashMap::new(), key_visible:HashMap::new(),
-            qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect, qwen_lang_hints:q.language_hints.join(", "),
+            qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect,
             qwen_vocabulary_text:vocabulary_text_value, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context,
             mcp_enabled:business.mcp_enabled, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
             prompts:rows, selected_prompt:selected, prompt_title, prompt_content, prompt_close_confirm:false, close_after_prompt_save:false, close_requested:false, custom, custom_edit:CustomProviderInput::default(), custom_models:String::new(), providers:provider_rows, show_key:false, busy:false, error:None, notice:None, rx:mpsc::unbounded_channel().1, tx:mpsc::unbounded_channel().0, repaint_ctx:egui::Context::default(),
@@ -396,7 +395,6 @@ impl Preferences {
         let draft_qwen=self.qwen_value();
         if draft_qwen.speaker_diarization_enabled==old_qwen.speaker_diarization_enabled { self.qwen_speaker=view.qwen.speaker_diarization_enabled; }
         if draft_qwen.keep_dialect==old_qwen.keep_dialect { self.qwen_keep_dialect=view.qwen.keep_dialect; }
-        if draft_qwen.language_hints==old_qwen.language_hints { self.qwen_lang_hints=view.qwen.language_hints.join(", "); }
         if draft_qwen.vocabulary==old_qwen.vocabulary { self.qwen_vocabulary_text=vocabulary_text(&view.qwen.vocabulary); }
         if draft_qwen.vocabulary_id==old_qwen.vocabulary_id { self.qwen_vocabulary_id=view.qwen.vocabulary_id.clone(); }
         if draft_qwen.context==old_qwen.context { self.qwen_context=view.qwen.context.iter().map(|round|(round.user.clone(),round.assistant.clone())).collect(); }
@@ -481,7 +479,6 @@ impl Preferences {
         let qwen=QwenOptionsPatch {
             speaker_diarization_enabled:(current.speaker_diarization_enabled!=base.speaker_diarization_enabled).then_some(current.speaker_diarization_enabled),
             keep_dialect:(current.keep_dialect!=base.keep_dialect).then_some(current.keep_dialect),
-            language_hints:(current.language_hints!=base.language_hints).then_some(current.language_hints.clone()),
             vocabulary:(current.vocabulary!=base.vocabulary).then_some(current.vocabulary.clone()),
             vocabulary_id:(current.vocabulary_id!=base.vocabulary_id).then_some(current.vocabulary_id.clone()),
             context:(current.context!=base.context).then_some(current.context.clone()),
@@ -528,10 +525,9 @@ impl Preferences {
     fn qwen_value(&self)->QwenOptions {
         let vocabulary=parse_vocabulary(&self.qwen_vocabulary_text);
         let context=self.qwen_context.iter().map(|(user,assistant)|QwenContext{user:user.clone(),assistant:assistant.clone()}).collect();
-        let language_hints=if self.qwen_speaker{Vec::new()}else{self.qwen_lang_hints.split(',').map(str::trim).filter(|value|!value.is_empty()).map(str::to_owned).collect()};
         QwenOptions {
             speaker_diarization_enabled:self.qwen_speaker, keep_dialect:self.qwen_keep_dialect&&!self.qwen_speaker,
-            language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context,
+            language_hints:Vec::new(), vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context,
         }
     }
 
@@ -656,15 +652,17 @@ impl Preferences {
         } else {
             "MiMo-V2.5-ASR".to_owned()
         };
+        let mut provider_changed = false;
         components::field(ui, "转写模型", |ui| {
             egui::ComboBox::from_id_salt("business-provider")
                 .width(ui.available_width())
                 .selected_text(RichText::new(provider_label).size(13.0).color(p.text))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.business_provider, "mimo".to_owned(), "MiMo-V2.5-ASR");
-                    ui.selectable_value(&mut self.business_provider, "qwen".to_owned(), "Qwen Audio 3.1 Flash");
+                    provider_changed |= ui.selectable_value(&mut self.business_provider, "mimo".to_owned(), "MiMo-V2.5-ASR").changed();
+                    provider_changed |= ui.selectable_value(&mut self.business_provider, "qwen".to_owned(), "Qwen Audio 3.1 Flash").changed();
                 });
         });
+        if provider_changed && !self.busy { self.save_business_all(core); }
         if self.business_provider == "mimo" {
             let selected_name = self.provider_name(&self.asr_provider);
             components::field(ui, "MiMo 服务", |ui| {
@@ -689,16 +687,34 @@ impl Preferences {
             let configured = self.qwen_key_configured;
             let focus = self.key_provider_focus.as_deref() == Some("bailian");
             let mut focused = false;
+            let mut save_key = false;
             components::field(ui, &format!("百炼 API Key · {}", if configured { "已配置" } else { "未配置" }), |ui| {
-                let response = components::password_input(ui, &mut self.qwen_key_input, if configured { "留空保持不变" } else { "输入百炼 API Key" });
-                if focus {
-                    response.request_focus();
-                    response.scroll_to_me(Some(egui::Align::Center));
-                    focused = true;
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = design::SPACE_2;
+                    let input_width = (ui.available_width() - KEY_SAVE_WIDTH - design::SPACE_2).max(80.0);
+                    let response = ui.allocate_ui_with_layout(
+                        egui::vec2(input_width, design::CONTROL),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| components::password_input(ui, &mut self.qwen_key_input, if configured { "留空保持不变" } else { "输入百炼 API Key" }),
+                    ).inner;
+                    if focus {
+                        response.request_focus();
+                        response.scroll_to_me(Some(egui::Align::Center));
+                        focused = true;
+                    }
+                    if sized_secondary(ui, "保存密钥", KEY_SAVE_WIDTH).clicked() { save_key = true; }
+                });
                 components::field_hint(ui, &format!("Qwen 转写与百炼规整共用此密钥。官方地址固定（转写 {QWEN_BASE_URL}，规整 {QWEN_CHAT_BASE_URL}），API Key 决定业务空间，无需填写地域、Workspace 或 Base URL。"));
             });
             if focused { self.key_provider_focus = None; }
+            if save_key && !self.busy {
+                if self.qwen_key_input.is_empty() {
+                    self.notice = None;
+                    self.error = Some("请输入新的百炼 API Key".into());
+                } else {
+                    self.save_business_all(core);
+                }
+            }
         }
         if self.business_provider == "qwen" {
             ui.horizontal_wrapped(|ui| {
@@ -709,22 +725,11 @@ impl Preferences {
                 });
             });
             components::field_hint(ui, if self.qwen_speaker {
-                "长音频会按分段依次识别；说话人编号只在同一音频分段内有效，跨分段不保证是同一人。保存后将清除方言和语种提示。"
+                "长音频会按分段依次识别；说话人编号只在同一音频分段内有效，跨分段不保证是同一人。保存后将清除方言提示，转写时也不再提供语种提示。"
             } else {
-                "方言请选择中文或自动识别。模型可能自动整理口头重复。"
+                "方言请选择中文或自动识别。模型可能自动整理口头重复。语种提示在点击文件“转写”时按文件选择。"
             });
             ui.add_space(design::SPACE_6);
-            let speaker_now = self.qwen_speaker;
-            components::field(ui, "语种提示", |ui| {
-                ui.add_enabled_ui(!speaker_now, |ui| {
-                    components::text_input(ui, &mut self.qwen_lang_hints, "最多 4 个，如 zh, en");
-                });
-                components::field_hint(ui, if speaker_now {
-                    "分离说话人时不可设置语种提示；保存后将清除。"
-                } else {
-                    "用逗号分隔，最多 4 个，不填则自动识别。"
-                });
-            });
             egui::CollapsingHeader::new(RichText::new("热词和上下文").size(12.0).strong().color(p.text_secondary))
                 .id_salt("qwen-hotwords")
                 .default_open(true)
@@ -1291,7 +1296,7 @@ mod tests {
         assert_eq!(options.vocabulary["阿里云百炼"],3);
         assert_eq!(options.vocabulary.len(),3);
         let value=serde_json::to_value(&options).unwrap();
-        for field in ["region","workspace_id","base_url","sse"] {
+        for field in ["region","workspace_id","base_url","sse","language_hints"] {
             assert!(value.get(field).is_none());
         }
     }
@@ -1311,7 +1316,7 @@ mod tests {
                 base_qwen:QwenOptions::default(),qwen_key_configured:false,qwen_key_input:String::new(),
                 key_provider_focus:None,provider_keys:HashMap::new(),key_inputs:HashMap::new(),key_visible:HashMap::new(),
                 qwen_speaker:false,
-                qwen_keep_dialect:false,qwen_lang_hints:String::new(),qwen_vocabulary_text:String::new(),qwen_vocabulary_id:String::new(),
+                qwen_keep_dialect:false,qwen_vocabulary_text:String::new(),qwen_vocabulary_id:String::new(),
                 qwen_context:vec![],mcp_enabled:false,
                 executable:String::new(),concurrency:"1".into(),rpm:"60".into(),prompts:vec![],selected_prompt:String::new(),
                 prompt_title:String::new(),prompt_content:String::new(),prompt_close_confirm:false,close_after_prompt_save:false,close_requested:false,

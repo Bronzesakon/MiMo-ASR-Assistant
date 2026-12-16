@@ -35,7 +35,7 @@ pub use business::{
 };
 pub use qwen::{
     Context as QwenContext, Options as QwenOptions, BASE_URL as QWEN_BASE_URL,
-    CHAT_BASE_URL as QWEN_CHAT_BASE_URL,
+    CHAT_BASE_URL as QWEN_CHAT_BASE_URL, LANGUAGES as QWEN_LANGUAGES,
 };
 pub use queue::{
     dispatch, AdmissionReceipt, Command, FlashChunk, FlashParameters, FlashSentence, FlashSnapshot,

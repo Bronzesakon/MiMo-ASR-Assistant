@@ -4,15 +4,15 @@ use super::*;
 fn manual_and_mcp_share_fifo_and_deduplicate_paths() {
     let mut q = Queue { files: vec![], pending: VecDeque::new(), running: vec![], limit: 1 };
     let manual = q.admit_items(&[AdmissionItem {
-        id: None, path: "C:/音频/A.wav".into(), output_dir: None, size: 0, duration: 0.0,
+        id: None, path: "C:/音频/A.wav".into(), output_dir: None, language_hints: None, size: 0, duration: 0.0,
     }], TaskSource::Manual).unwrap();
     assert!(q.pending.is_empty());
     q.enqueue(0, false, None).unwrap();
     let manual_id = manual[0].summary.id.clone();
     let rows = q.admit_items(&[
-        AdmissionItem { id: Some("copy".into()), path: r"c:\音频\a.WAV".into(), output_dir: Some("C:/out".into()), size: 0, duration: 0.0 },
-        AdmissionItem { id: Some("b".into()), path: "C:/音频/b.wav".into(), output_dir: Some("C:/out".into()), size: 0, duration: 0.0 },
-        AdmissionItem { id: Some("c".into()), path: "C:/音频/c.wav".into(), output_dir: Some("C:/out".into()), size: 0, duration: 0.0 },
+        AdmissionItem { id: Some("copy".into()), path: r"c:\音频\a.WAV".into(), output_dir: Some("C:/out".into()), language_hints: None, size: 0, duration: 0.0 },
+        AdmissionItem { id: Some("b".into()), path: "C:/音频/b.wav".into(), output_dir: Some("C:/out".into()), language_hints: None, size: 0, duration: 0.0 },
+        AdmissionItem { id: Some("c".into()), path: "C:/音频/c.wav".into(), output_dir: Some("C:/out".into()), language_hints: None, size: 0, duration: 0.0 },
     ], TaskSource::Mcp).unwrap();
     assert_eq!(rows[0].duplicate, Some(true));
     assert_eq!(rows[0].summary.id, manual_id);
@@ -73,7 +73,7 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
         ),
     );
     assert!(!m.accept_event(&event));
-    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None);
+    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None, None);
     file.transcription = Some("甲乙".into());
     file.finish(m);
     assert_eq!(file.current_status(), TaskStatus::Completed);
@@ -97,7 +97,7 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
         ),
     );
     assert!(failed_mail.accept_event(&failure));
-    let mut failed = TaskRecord::admitted("b".into(), TaskSource::Manual, "b.wav".into(), "C:/b.wav".into(), 0, 0.0, None);
+    let mut failed = TaskRecord::admitted("b".into(), TaskSource::Manual, "b.wav".into(), "C:/b.wav".into(), 0, 0.0, None, None);
     failed.finish(failed_mail);
     assert_eq!(failed.current_status(), TaskStatus::Failed);
     assert_eq!(failed.error.as_deref(), Some("转写失败（可重试）"));
@@ -115,7 +115,7 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
         }),
     );
     assert!(paused_mail.accept_event(&paused));
-    let mut paused = TaskRecord::admitted("c".into(), TaskSource::Manual, "c.wav".into(), "C:/c.wav".into(), 0, 0.0, None);
+    let mut paused = TaskRecord::admitted("c".into(), TaskSource::Manual, "c.wav".into(), "C:/c.wav".into(), 0, 0.0, None, None);
     paused.finish(paused_mail);
     assert_eq!(paused.current_status(), TaskStatus::Paused);
     assert_eq!(paused.progress, Some(50));
@@ -136,7 +136,7 @@ fn invalid_pause_checkpoint_does_not_mark_task_paused() {
         }),
     );
     assert!(mail.accept_event(&event));
-    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None);
+    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None, None);
     file.finish(mail);
     assert_eq!(file.current_status(), TaskStatus::Failed);
 }
@@ -158,7 +158,7 @@ fn polish_failure_keeps_retry_state_without_provider_error_text() {
         ),
     );
     assert!(mail.accept_event(&event));
-    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None);
+    let mut file = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None, None);
     file.finish(mail);
     assert_eq!(file.current_status(), TaskStatus::Completed);
     assert_eq!(file.polish_stage, Some(PolishStage::Failed));

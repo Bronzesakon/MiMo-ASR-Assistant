@@ -22,6 +22,8 @@ pub struct ApiParams {
     pub(crate) api_key: crate::config_store::SecretString,
     pub model: String,
     pub language: Option<String>,
+    #[serde(default)]
+    pub language_hints: Vec<String>,
 }
 
 // 手写 Debug（B-03）：api_key 脱敏，避免 {:?} 打印泄露明文密钥
@@ -32,6 +34,7 @@ impl std::fmt::Debug for ApiParams {
             .field("api_key", &self.api_key)
             .field("model", &self.model)
             .field("language", &self.language)
+            .field("language_hints", &self.language_hints)
             .finish()
     }
 }

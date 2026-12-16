@@ -39,6 +39,8 @@ pub struct Context {
 pub struct Options {
     pub speaker_diarization_enabled: bool,
     pub keep_dialect: bool,
+    /// 按任务传入的语种提示，不进入全局设置序列化。
+    #[serde(skip)]
     pub language_hints: Vec<String>,
     pub vocabulary: BTreeMap<String, u8>,
     pub vocabulary_id: String,

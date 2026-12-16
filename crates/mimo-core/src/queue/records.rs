@@ -77,6 +77,8 @@ pub struct TaskRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_hints: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcription: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcription_word_count: Option<u64>,
@@ -111,7 +113,7 @@ impl Default for TaskRecord {
     fn default() -> Self {
         Self {
             id: String::new(), source: TaskSource::Manual, name: None, path: String::new(), size: None,
-            duration: None, status: None, progress: None, language: None, transcription: None,
+            duration: None, status: None, progress: None, language: None, language_hints: None, transcription: None,
             transcription_word_count: None, polished: None, polished_word_count: None, polish_stage: None,
             flash: None, model: None, paths: None, output_dir: None, error: None, stage: None,
             run_id: String::new(), generation: 0, tokens: None, queued_operation: None,
@@ -119,10 +121,12 @@ impl Default for TaskRecord {
     }
 }
 impl TaskRecord {
-    pub(super) fn admitted(id: String, source: TaskSource, name: String, path: String, size: u64, duration: f64, output_dir: Option<String>) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn admitted(id: String, source: TaskSource, name: String, path: String, size: u64, duration: f64, output_dir: Option<String>, language_hints: Option<Vec<String>>) -> Self {
+        let language_hints = language_hints.filter(|hints| !hints.is_empty());
         Self {
             id, source, name: Some(name), path, size: Some(size), duration: Some(duration),
-            status: Some(TaskStatus::Waiting), progress: Some(0), language: Some("auto".into()),
+            status: Some(TaskStatus::Waiting), progress: Some(0), language: Some("auto".into()), language_hints,
             transcription: Some(String::new()), transcription_word_count: Some(0), polished: Some(String::new()),
             polished_word_count: Some(0), polish_stage: Some(PolishStage::Idle), flash: None, model: None,
             paths: None, output_dir, error: None, stage: None, run_id: String::new(), generation: 0,
@@ -144,7 +148,10 @@ impl TaskRecord {
     }
     pub fn detail(&self) -> TaskDetail {
         let mut parameters = self.flash.as_ref().map(|flash| flash.parameters.clone()).unwrap_or_default();
-        if self.flash.is_none() { parameters.language = Some(self.language.clone().unwrap_or_else(|| "auto".into())); }
+        if self.flash.is_none() {
+            parameters.language = Some(self.language.clone().unwrap_or_else(|| "auto".into()));
+            parameters.language_hints = self.language_hints.clone().filter(|hints| !hints.is_empty());
+        }
         let usage = self.flash.as_ref().map(|flash| flash.usage.clone()).unwrap_or_default();
         let chunks = self.flash.as_ref().map(|flash| flash.chunks.clone()).unwrap_or_default();
         let mut speakers = Vec::new();
@@ -404,5 +411,18 @@ mod typed_tests {
         assert!(serde_json::from_str::<TaskRecord>(r#"{"id":"a","path":"a.wav","status":"future"}"#).is_err());
         let record = serde_json::from_str::<TaskRecord>(r#"{"id":"a","path":"a.wav","unexpected":true}"#).unwrap();
         assert_eq!(record.id, "a");
+    }
+
+    #[test]
+    fn per_task_language_hints_roundtrip_and_prepare_detail() {
+        let file = TaskRecord::admitted(
+            "a".into(), TaskSource::Manual, "a.wav".into(), "C:/a.wav".into(), 0, 0.0, None,
+            Some(vec!["zh".into(), "en".into()]),
+        );
+        assert_eq!(file.detail().parameters.language_hints, Some(vec!["zh".into(), "en".into()]));
+        let json = serde_json::to_value(&file).unwrap();
+        assert_eq!(json["languageHints"], json!(["zh", "en"]));
+        let round: TaskRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(round.language_hints, Some(vec!["zh".into(), "en".into()]));
     }
 }
