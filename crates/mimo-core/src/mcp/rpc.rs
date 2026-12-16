@@ -165,10 +165,10 @@ impl Audit {
         match self.method.as_str() {
             "task" | "records" | "wait" | "export" | "open_output" | "polish" | "cancel_polish" => self.tasks(args),
             "configure" | "set_key" => {
-                for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "output_dir", "polish"] {
+                for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "polish"] {
                     if args.get(key).is_some() { self.fields.push(key); }
                 }
-                for key in ["speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context", "sse"] {
+                for key in ["speaker_diarization_enabled", "keep_dialect", "language_hints", "vocabulary", "vocabulary_id", "context"] {
                     if args["qwen"].get(key).is_some() { self.fields.push(key); }
                 }
                 for key in ["provider", "model"] {

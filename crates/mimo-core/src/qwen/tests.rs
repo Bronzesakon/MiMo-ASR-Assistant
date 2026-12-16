@@ -19,18 +19,18 @@ fn official_endpoints_are_fixed_and_key_is_independent() {
     assert!(Session::new(options(),crate::config_store::SecretString::new(String::new())).is_err());
     assert!(Session::new(options(),crate::config_store::SecretString::new("key\r\nsecret".into())).is_err());
 
-    let retained: Options = serde_json::from_str(r#"{"speaker_diarization_enabled":true,"keep_dialect":false,"language_hints":["zh"],"vocabulary":{"词":50},"vocabulary_id":"v1","context":[{"user":"u","assistant":"a"}],"sse":false}"#).unwrap();
+    let retained: Options = serde_json::from_str(r#"{"speaker_diarization_enabled":true,"keep_dialect":false,"language_hints":["zh"],"vocabulary":{"词":50},"vocabulary_id":"v1","context":[{"user":"u","assistant":"a"}]}"#).unwrap();
     assert!(retained.speaker_diarization_enabled);
     assert_eq!(retained.language_hints, vec!["zh"]);
     assert_eq!(retained.vocabulary.get("词"), Some(&50));
     assert_eq!(retained.vocabulary_id, "v1");
     assert_eq!(retained.context, vec![Context { user: "u".into(), assistant: "a".into() }]);
-    assert!(!retained.sse);
 
     for legacy in [
         r#"{"base_url":"https://maas.qianwenaiapi.com/api/v1"}"#,
         r#"{"region":"ap-southeast-1"}"#,
         r#"{"workspace_id":"ws-test"}"#,
+        r#"{"sse":false}"#,
         r#"{"region":"ap-southeast-1","workspace_id":"ws-test","base_url":"https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1"}"#,
     ] {
         assert!(serde_json::from_str::<Options>(legacy).is_err());
@@ -38,7 +38,7 @@ fn official_endpoints_are_fixed_and_key_is_independent() {
     assert!(serde_json::from_str::<Options>(r#"{"polish":true}"#).is_err());
     assert!(serde_json::from_str::<Options>(r#"{"context":[{"user":"abc","system":"x"}]}"#).is_err());
     let serialized = serde_json::to_string(&Options::default()).unwrap();
-    assert!(!serialized.contains("region") && !serialized.contains("workspace_id") && !serialized.contains("base_url"));
+    assert!(!serialized.contains("region") && !serialized.contains("workspace_id") && !serialized.contains("base_url") && !serialized.contains("\"sse\""));
 }
 
 #[test]

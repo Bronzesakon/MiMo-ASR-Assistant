@@ -1,6 +1,6 @@
 # 听稿
 
-> `rewrite/egui` 是 Windows x64 原生界面重建分支，产品显示名为“听稿”。G1 已通过，G2 尚未通过，仍待用户在窗口内独立验收。已批准的新架构保持 `%APPDATA%\com.mimo.asr.assistant` 用户数据根目录及 MCP JSON-RPC 外部工具名和参数；新版不读取或迁移旧配置、Key、历史或提示词文件，旧文件保留不删除。v2 存储实现与逐项验证状态详见[迁移记录](docs/egui-migration-decisions.md)与[验证范围](docs/verification.md)。
+> `rewrite/egui` 是 Windows x64 原生界面重建分支，产品显示名为“听稿”。G1 已通过，G2 尚未通过，仍待用户在窗口内独立验收。已批准的新架构保持 `%APPDATA%\com.mimo.asr.assistant` 用户数据根目录及 MCP JSON-RPC 外部工具名；MCP 已移除工作区与默认输出目录配置，每次调用直接传入路径和输出目录；新版不读取或迁移旧配置、Key、历史或提示词文件，旧文件保留不删除。v2 存储实现与逐项验证状态详见[迁移记录](docs/egui-migration-decisions.md)与[验证范围](docs/verification.md)。
 >
 > 2026-12-15 Windows x64 MSVC CI（run #39，提交 `5ff693a`）通过：ffmpeg SHA-256、原生依赖边界、Core 224/224 与 UI 16/16 测试、严格 Clippy `-D warnings`、Release 构建、定向 RustSec 审计，以及 NSIS 静默安装/启动/ffmpeg 安装态哈希与短音频转码/静默卸载/用户数据哨兵保留验收。已上传 `setup.exe` artifact `tinggao-setup-rewrite-egui`（zip 4,269,029 字节，内含 `mimo-asr-assistant-setup.exe` 4,281,971 字节，未过期），未发布正式 Release。原生 UI 已按旧 Tauri 样式重建：左侧固定 280px 不可拖动侧栏、底部设置按钮、设置页在右侧工作区平铺（全宽对齐、增强控件边框对比度）、SSE 固定启用且无开关、原生 Windows 标题栏与系统窗口背景同步（暗色 `#202020` / 亮色 `#F3F3F3`）。已用 PrintWindow/UI Automation 核对主窗口与平铺设置页并静默安装 CI 包；完整窗口交互（导入转写流程、拖放、拉伸、多 DPI）、长文本性能与真实 Key 的 G2 仍未验证；下文“正式版 1.1.4 功能对照”只描述旧版，不代表原生分支的端到端验收。
 
@@ -95,7 +95,7 @@ cargo audit --target-arch x86_64 --target-os windows --deny warnings
 
 - **音频转码全程本地**：导入的音频/视频由捆绑的精简 ffmpeg.exe 在本机转码、切片为 16kHz/mono WAV，ffmpeg 无网络能力，不上传任何数据。
 - **发送到 ASR 服务商**：切片音频以 Base64 编码随请求发送到**用户自行配置**的 ASR 服务商（见「支持的服务商」）。使用百炼时，请求还会包含已配置的热词、上下文及其他识别参数。
-- **本机 MCP**：启用后，同一 Windows 用户下的受信任客户端可查看手动与 MCP 任务记录、读取提示词并发起计费请求。工作区授权限制文件操作。
+- **本机 MCP**：启用后，同一 Windows 用户下的受信任客户端可查看手动与 MCP 任务记录、读取提示词并发起计费请求，并在每次调用传入的路径与输出目录读写文件（保留本机盘符、设备名/ADS/穿越、链接和媒体头校验，不覆盖已有导出文件）。
 - **发送到规整服务商**：AI 规整时，转写文本与所选提示词模板发送到**用户自行配置**的规整服务商。
 - **新版持久化**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。设置写入 `settings.v2.dpapi`，整份设置文档由 Windows DPAPI 加密；历史写入 `history.v2.dpapi` 并由 DPAPI 加密；提示词写入 `prompts.v2.json` 并原子替换。2026-12-15 Windows CI run #39 已通过 Core 224/224 与 UI 16/16 测试、严格 Clippy 和 Release 构建，覆盖存储路径、凭据隔离、Qwen 连接字段清理与队列类型化检查；真实导入到导出窗口链路和真实服务商 Key 流程仍待用户独立验收。
 - **旧数据处理**：新版源码不读取、解密或迁移旧 `config.json`（包括 `ENC:` 字段）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；这些旧文件保留，不删除。

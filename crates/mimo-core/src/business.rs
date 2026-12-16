@@ -21,8 +21,6 @@ pub struct BusinessSettingsSnapshot {
     pub qwen_key_revision: u64,
     pub concurrency: usize,
     pub rpm: usize,
-    pub workspace: String,
-    pub output_dir: String,
     pub mcp_enabled: bool,
     pub executable: Option<PathBuf>,
 }
@@ -43,15 +41,13 @@ pub struct QwenOptionsPatch {
     pub vocabulary_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<Vec<qwen::Context>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sse: Option<bool>,
 }
 
 impl QwenOptionsPatch {
     pub fn is_empty(&self) -> bool {
         self.speaker_diarization_enabled.is_none() && self.keep_dialect.is_none()
             && self.language_hints.is_none() && self.vocabulary.is_none() && self.vocabulary_id.is_none()
-            && self.context.is_none() && self.sse.is_none()
+            && self.context.is_none()
     }
 }
 
@@ -68,18 +64,13 @@ pub struct BusinessSettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpm: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_dir: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_enabled: Option<bool>,
 }
 
 impl BusinessSettingsPatch {
     pub fn is_empty(&self) -> bool {
         self.provider.is_none() && self.qwen.as_ref().is_none_or(QwenOptionsPatch::is_empty)
-            && self.concurrency.is_none() && self.rpm.is_none() && self.workspace.is_none()
-            && self.output_dir.is_none() && self.mcp_enabled.is_none()
+            && self.concurrency.is_none() && self.rpm.is_none() && self.mcp_enabled.is_none()
     }
 }
 
@@ -92,8 +83,6 @@ pub struct Settings {
     pub qwen_key: SecretString,
     pub concurrency: usize,
     pub rpm: usize,
-    pub workspace: String,
-    pub output_dir: String,
     pub mcp_enabled: bool,
     pub slice_seconds: u32,
 }
@@ -106,8 +95,6 @@ impl Default for Settings {
             qwen_key: SecretString::default(),
             concurrency: crate::constants::ASR_MAX_CONCURRENT,
             rpm: crate::constants::ASR_RPM_LIMIT,
-            workspace: String::new(),
-            output_dir: String::new(),
             mcp_enabled: false,
             slice_seconds: crate::constants::DEFAULT_SLICE_SECONDS,
         }
@@ -122,8 +109,6 @@ impl std::fmt::Debug for Settings {
             .field("qwen_key", &"<redacted>")
             .field("concurrency", &self.concurrency)
             .field("rpm", &self.rpm)
-            .field("workspace", &self.workspace)
-            .field("output_dir", &self.output_dir)
             .field("mcp_enabled", &self.mcp_enabled)
             .field("slice_seconds", &self.slice_seconds)
             .finish()
@@ -168,8 +153,6 @@ pub fn load(handle: &std::sync::Arc<AppState>) -> Result<Settings, String> {
             .unwrap_or_default(),
         concurrency: runtime.business.concurrency,
         rpm: runtime.business.rpm,
-        workspace: runtime.business.workspace.clone(),
-        output_dir: runtime.business.output_dir.clone(),
         mcp_enabled: runtime.business.mcp_enabled,
         slice_seconds: runtime.config.slice_seconds,
     })
@@ -332,7 +315,7 @@ pub fn history_save(handle: std::sync::Arc<AppState>, records: Vec<TaskRecord>) 
 }
 
 pub async fn job_export(
-    handle: std::sync::Arc<AppState>,
+    _handle: std::sync::Arc<AppState>,
     id: String,
     record: crate::queue::TaskDetail,
     formats: Vec<String>,
@@ -341,7 +324,7 @@ pub async fn job_export(
     if record.summary.id != id {
         return Err("记录标识不匹配".into());
     }
-    tokio::task::spawn_blocking(move || outputs::export(&handle, &record, &formats, speakers, None))
+    tokio::task::spawn_blocking(move || outputs::export(&record, &formats, speakers, None))
         .await
         .map_err(|_| "无法完成导出")?
 }
@@ -368,9 +351,7 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<QwenOptionsPatch>(removed).is_err());
         }
-        let patch: QwenOptionsPatch = serde_json::from_str(r#"{"sse":false}"#).unwrap();
-        assert_eq!(patch.sse, Some(false));
-        assert!(!patch.is_empty());
+        assert!(serde_json::from_str::<QwenOptionsPatch>(r#"{"sse":false}"#).is_err());
         assert!(QwenOptionsPatch::default().is_empty());
     }
 }

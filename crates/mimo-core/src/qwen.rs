@@ -34,7 +34,7 @@ pub struct Context {
     pub assistant: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct Options {
     pub speaker_diarization_enabled: bool,
@@ -43,16 +43,6 @@ pub struct Options {
     pub vocabulary: BTreeMap<String, u8>,
     pub vocabulary_id: String,
     pub context: Vec<Context>,
-    pub sse: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            speaker_diarization_enabled: false, keep_dialect: false, language_hints: vec![],
-            vocabulary: BTreeMap::new(), vocabulary_id: String::new(), context: vec![], sse: true,
-        }
-    }
 }
 
 impl Options {
@@ -163,8 +153,8 @@ impl Session {
         let ep = tokio::task::spawn_blocking(move || endpoint::validate_endpoint(&raw, endpoint::EndpointPolicy::DEFAULT)).await
             .map_err(|_|ApiError::Http("Flash 域名解析失败".into()))?
             .map_err(|_|ApiError::Http("Flash 地址不可用，请检查网络和 API 配置".into()))?;
-        let mut request = api::http_client().post(ep.url().clone()).bearer_auth(self.key.expose()).json(body);
-        if self.options.sse { request = request.header("X-DashScope-SSE", "enable"); }
+        let request = api::http_client().post(ep.url().clone()).bearer_auth(self.key.expose())
+            .header("X-DashScope-SSE", "enable").json(body);
         let response = request.send().await.map_err(|_|ApiError::Http("Flash 连接失败，请检查网络".into()))?;
         response::read(response, self.options.speaker_diarization_enabled).await
     }

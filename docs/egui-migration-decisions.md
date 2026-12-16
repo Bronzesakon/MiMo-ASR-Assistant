@@ -9,7 +9,7 @@
 
 - **优先级**：安全与高性能优先，其次是功能健壮性。
 - **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版使用 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
-- **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是兼容边界，现有外部工具名及参数保持不变，内部由适配层映射。详细工具契约见 [MCP 使用说明](mcp.md)。
+- **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是外部边界，保留工具名并在适配层映射到 Core 类型。2026-12-16 按用户要求移除 MCP 工作区/默认输出目录配置与 SSE 配置字段：`submit` 每次必填 `paths` 与 `output_dir`，`export` 可覆写输出目录，保留本机路径、链接、媒体头与无覆盖导出校验。详细工具契约见 [MCP 使用说明](mcp.md)。
 - **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。2026-12-15 Windows CI run #39 的单元测试与构建已通过；50,000 字符长文本的运行时帧间隔、写入次数与延迟未做性能压测，仍待补充实测。
 - **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-15 run #39 已生成并上传 artifact `tinggao-setup-rewrite-egui`（zip 4,269,029 字节，内含 `mimo-asr-assistant-setup.exe` 4,281,971 字节；未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
 - 截至 2026-12-15，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。2026-12-15 Windows MSVC CI run #39 已通过 check/test/Clippy/Release、RustSec 与 NSIS 安装器验收（Core 224/224、UI 16/16）。
@@ -18,7 +18,7 @@
 
 ### 产品与文案
 
-- 显示品牌为「听稿」；用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`，存储文件名与格式按上方已批准架构更新，不读取或迁移旧文件。MCP 外部接口维持现有 JSON-RPC 工具名与参数；内部 Core/UI 强类型化属于目标，当前实现状态见[验证范围](verification.md)。
+- 显示品牌为「听稿」；用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`，存储文件名与格式按上方已批准架构更新，不读取或迁移旧文件。MCP 外部接口保留现有 JSON-RPC 工具名；2026-12-16 起移除工作区/默认输出目录与 SSE 配置字段，每次调用由客户端直接传入路径与输出目录，内部 Core/UI 已强类型化，当前实现状态见[验证范围](verification.md)。
 - 面向桌面音视频转写与文稿整理；主要路径为导入 → 转写 → 检查原文 → 按需规整 → 导出。语气简短、事实明确；动作放按钮，状态与错误不塞进按钮文案，不显示队列、revision、RPC 等内部术语。
 - 颜色之外必须有文字状态；长路径放详情/提示，错误给出可理解原因；密钥只显示配置状态，不回显。
 
@@ -31,7 +31,7 @@
 - 视觉 token 沿用旧 Tauri/Vue 的暗亮色板、13/12/11 px 字号体系、36 pt 表单控件、30 pt 常规按钮、26 pt 卡片操作按钮、24 pt 工作区按钮、4/6/8/12 圆角，以及 120/200/250 ms cubic-out 动效；用 egui 原生 `animate_bool` / `animate_value` 与自绘组件实现 hover/press/focus 过渡、状态点 pulse/fade、进度条 shimmer、卡片/设置页淡入、复制已复制反馈和 Toast 滑入淡出。
 - 工具栏仅保留导入按钮、导入提示与居中选中文件 badge（文件名 + 等宽时长标签）；文件列表含搜索框、文件卡片（选中左侧 3px 蓝条、hover/selected 过渡、状态点与进度 shimmer、错误提示、转写/暂停/续写/停止规整/AI 规整/导出操作菜单）、空态和拖入 overlay；工作区按单/双栏显示转写原文/AI 规整、36 pt 标题栏、复制/已复制 1.5s、回到底部、60/8 滞回自动跟随、输出路径折叠区及安全本地 Markdown 样式；设置页无内容最大宽度限制，纵向字段与全宽控件左右对齐铺满右侧工作区，边框/输入框/次级文字对比度在亮暗主题提高；热词改为每行“词语 权重”的多行文本，SSE 固定启用不提供复选框。
 - 原文与规整稿分开复制、滚动和导出；Markdown 仅解析本地字符串，不启用 HTML、图片获取或外链打开；纯文本走快速路径。
-- 设置页保留异步保存、revision 冲突处理、密码输入只显示状态并清理内存密钥；Qwen 官方地址固定，SSE 固定启用且设置页不提供关闭选项，设置与 MCP 不再包含 `region` / `workspace_id` / `base_url` 字段。
+- 设置页保留异步保存、revision 冲突处理、密码输入只显示状态并清理内存密钥；Qwen 官方地址固定，SSE 固定启用且设置页不提供关闭选项，设置与 MCP 不再包含 `region` / `workspace_id` / `base_url` / `workspace` / `output_dir` / `sse` 字段；Qwen 请求固定启用 SSE，MCP 工作区限制已移除但保留路径守卫。
 
 ### 验证边界
 

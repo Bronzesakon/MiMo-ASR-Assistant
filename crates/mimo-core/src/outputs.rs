@@ -1,21 +1,20 @@
-//! 工作区只接受本机盘符路径。检查和实际访问使用同一组句柄，不能用
-//! canonicalize + starts_with 后按字符串重新创建文件，也不能复用覆盖式 atomic_write。
+//! 本机路径校验：只接受本机固定磁盘的盘符路径；相对路径仅在调用方提供有效本地
+//! 工作目录时解析。检查和实际访问使用同一组句柄，不能用 canonicalize + starts_with
+//! 后按字符串重新创建文件，也不能复用覆盖式 atomic_write。
 
-use crate::business::{self, Settings};
 use crate::constants::{IMPORT_EXTENSIONS, MAX_EXPORT_BYTES};
 use crate::queue::{FlashChunk, FlashParameters, FlashUsage, SpeakerRef, TaskDetail, TaskSource};
 use serde::Serialize;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use crate::AppState;
 
 const INVALID: &str = "请使用有效的本机路径，不允许设备名、数据流或路径穿越";
-const OUTSIDE: &str = "路径不在已授权工作区内";
-const NO_ROOT: &str = "请先在应用中授权本机工作区";
-const BAD_DIR: &str = "目录不可用或包含链接，请检查工作区和目录权限";
-const BAD_INPUT: &str = "请选择工作区内可读的普通音视频文件，不支持链接";
+const LOCAL_ONLY: &str = "仅支持本机固定磁盘路径，不支持网络盘、虚拟盘或设备路径";
+const BAD_DIR: &str = "目录不可用或包含链接，请检查目录权限";
+const BAD_INPUT: &str = "请选择可读的普通音视频文件，不支持链接";
 const WRITE_ERROR: &str = "无法保存导出文件，请检查目录权限和可用空间";
+const NEED_CWD: &str = "相对路径需要客户端提供有效的本机工作目录，或请传入绝对路径";
 
 fn component(name: &str) -> Result<(), String> {
     let first = name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
@@ -56,20 +55,19 @@ fn string(path: &Path) -> Result<String, String> {
     Ok(s.into())
 }
 
-fn resolve(root: &Path, base: &Path, raw: &str, directory: bool) -> Result<PathBuf, String> {
+fn resolve_path(cwd: &str, raw: &str, directory: bool) -> Result<PathBuf, String> {
     let parsed = parse(raw, directory)?;
-    if !parsed.is_absolute() {
-        return Ok(base.join(parsed));
+    if parsed.is_absolute() {
+        return Ok(parsed);
     }
-    // 只把剩余分量加到受信根上；区分大小写的 NTFS 目录也不能借此改写根。
-    let mut parts = parsed.iter();
-    for expected in root.iter() {
-        let actual = parts.next().ok_or(OUTSIDE)?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(OUTSIDE.into());
-        }
+    if cwd.is_empty() {
+        return Err(NEED_CWD.into());
     }
-    Ok(root.join(parts.as_path()))
+    let base = parse(cwd, true)?;
+    if !base.is_absolute() {
+        return Err(NEED_CWD.into());
+    }
+    Ok(base.join(parsed))
 }
 
 fn stem(name: &str) -> Result<&str, String> {
@@ -82,67 +80,62 @@ fn stem(name: &str) -> Result<&str, String> {
     Ok(base)
 }
 
-/// 每层固定父目录，子项仅以单一文件名相对父句柄打开，禁止穿过重解析点。
-struct Root {
-    path: PathBuf,
-    ancestors: Vec<File>,
+#[derive(Clone, Copy)]
+enum Mode {
+    Existing,
+    Check, // 允许尚未创建的输出目录，不在入队时写盘
+    Create,
 }
 
-impl Root {
-    fn new(settings: &Settings) -> Result<Self, String> {
-        if settings.workspace.is_empty() {
-            return Err(NO_ROOT.into());
-        }
-        let path = parse(&settings.workspace, true)?;
-        if !path.is_absolute() {
-            return Err(NO_ROOT.into());
-        }
-        let drive = &path.to_str().ok_or(INVALID)?[..3];
-        let mut ancestors = vec![win::drive(drive)?];
-        for part in path.strip_prefix(drive).map_err(|_| INVALID)?.iter() {
-            let parent = ancestors.last().ok_or(BAD_DIR)?;
-            ancestors.push(win::directory(parent, part.to_str().ok_or(INVALID)?, false)?.ok_or(BAD_DIR)?);
-        }
-        Ok(Self { path, ancestors })
+/// 从盘符根逐层固定父目录，子项仅以单一文件名相对父句柄访问，禁止穿过重解析点。
+fn directory_chain(path: &Path, mode: Mode) -> Result<Vec<File>, String> {
+    let text = string(path)?;
+    let bytes = text.as_bytes();
+    if text.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(INVALID.into());
     }
-
-    fn directory(&self, path: &Path, mode: Mode) -> Result<Vec<File>, String> {
-        string(path)?;
-        let mut chain = Vec::new();
-        for name in path.strip_prefix(&self.path).map_err(|_| OUTSIDE)?.iter() {
-            let parent = chain.last().or(self.ancestors.last()).ok_or(BAD_DIR)?;
-            match win::directory(parent, name.to_str().ok_or(INVALID)?, matches!(mode, Mode::Create))? {
-                Some(file) => chain.push(file),
+    let mut chain = vec![win::drive(&text[..3])?];
+    let tail = &text[3..];
+    if tail.ends_with('\\') {
+        return Err(INVALID.into());
+    }
+    if !tail.is_empty() {
+        for name in tail.split('\\') {
+            let parent = chain.last().ok_or(BAD_DIR)?;
+            match win::directory(parent, name, matches!(mode, Mode::Create))? {
+                Some(dir) => chain.push(dir),
                 None if matches!(mode, Mode::Check) => break,
                 None => return Err(BAD_DIR.into()),
             }
         }
-        Ok(chain)
     }
-
-    fn input(&self, path: &Path) -> Result<Vec<File>, String> {
-        let name = path.file_name().and_then(|s| s.to_str()).ok_or(BAD_INPUT)?;
-        stem(name)?;
-        let mut chain = self.directory(path.parent().ok_or(BAD_INPUT)?, Mode::Existing)?;
-        let parent = chain.last().or(self.ancestors.last()).ok_or(BAD_DIR)?;
-        string(path)?;
-        let mut file = win::input(parent, name)?;
-        // 不能仅凭改名让播放列表、脚本或普通文本进入媒体处理器。
-        let mut header = [0; 512];
-        let size = file.read(&mut header).map_err(|_| BAD_INPUT)?;
-        if !media_header(&header[..size]) {
-            return Err(BAD_INPUT.into());
-        }
-        chain.push(file);
-        Ok(chain)
-    }
+    Ok(chain)
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    Existing,
-    Check, // 允许尚未创建的输出目录，不在修改设置或入队时写盘
-    Create,
+fn check_directory(path: &Path) -> Result<(), String> {
+    directory_chain(path, Mode::Check).map(|_| ())
+}
+
+pub fn resolve_directory(cwd: &str, raw: &str) -> Result<String, String> {
+    let dir = resolve_path(cwd, raw, true)?;
+    check_directory(&dir)?;
+    string(&dir)
+}
+
+fn open_input(path: &Path) -> Result<Vec<File>, String> {
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or(BAD_INPUT)?;
+    stem(name)?;
+    let mut chain = directory_chain(path.parent().ok_or(BAD_INPUT)?, Mode::Existing)?;
+    let parent = chain.last().ok_or(BAD_DIR)?;
+    let mut file = win::input(parent, name)?;
+    // 不能仅凭改名让播放列表、脚本或普通文本进入媒体处理器。
+    let mut header = [0; 512];
+    let size = file.read(&mut header).map_err(|_| BAD_INPUT)?;
+    if !media_header(&header[..size]) {
+        return Err(BAD_INPUT.into());
+    }
+    chain.push(file);
+    Ok(chain)
 }
 
 fn media_header(b: &[u8]) -> bool {
@@ -156,61 +149,46 @@ fn media_header(b: &[u8]) -> bool {
         })
 }
 
-pub fn check_settings(settings: &Settings) -> Result<(), String> {
-    if settings.workspace.is_empty() && !settings.mcp_enabled && settings.output_dir.is_empty() {
-        return Ok(());
-    }
-    let root = Root::new(settings)?;
-    if !settings.output_dir.is_empty() {
-        let path = resolve(&root.path, &root.path, &settings.output_dir, true)?;
-        root.directory(&path, Mode::Check)?;
-    }
-    Ok(())
-}
-
+/// 解析并只读校验一次输入与输出目录，返回规范化后的绝对路径；不创建目录。
 pub fn prepare(
-    settings: &Settings,
     cwd: &str,
     path: &str,
     output_dir: Option<&str>,
 ) -> Result<(String, String), String> {
-    let root = Root::new(settings)?;
-    let base = if Path::new(cwd).is_absolute() {
-        resolve(&root.path, &root.path, cwd, true).ok()
-            .filter(|dir| root.directory(dir, Mode::Existing).is_ok())
-    } else { None }.unwrap_or_else(|| root.path.clone());
-    let input = resolve(&root.path, &base, path, false)?;
-    let _guard = root.input(&input)?;
+    let input = resolve_path(cwd, path, false)?;
+    drop(open_input(&input)?);
+    let name = input.file_name().and_then(|s| s.to_str()).ok_or(BAD_INPUT)?;
     let output = match output_dir.filter(|s| !s.is_empty()) {
-        Some(dir) => resolve(&root.path, &base, dir, true)?,
-        None if !settings.output_dir.is_empty() => resolve(&root.path, &root.path, &settings.output_dir, true)?,
-        None => base.join(stem(input.file_name().and_then(|s| s.to_str()).ok_or(BAD_INPUT)?)?),
+        Some(raw) => resolve_path(cwd, raw, true)?,
+        None => input.parent().ok_or(BAD_INPUT)?.join(stem(name)?),
     };
-    root.directory(&output, Mode::Check)?;
+    check_directory(&output)?;
     Ok((string(&input)?, string(&output)?))
 }
 
 /// 字符串不是授权凭证。出队后重新验证，并由调用者持有直至转码结束。
-pub(crate) fn guard_input(settings: &Settings, path: &str) -> Result<impl Send, String> {
-    let root = Root::new(settings)?;
+pub(crate) fn guard_input(path: &str) -> Result<impl Send, String> {
     let input = parse(path, false)?;
-    if string(&input)? != path {
+    if !input.is_absolute() || string(&input)? != path {
         return Err(INVALID.into());
     }
-    let chain = root.input(&input)?;
-    Ok((root, chain))
+    open_input(&input)
 }
 
-fn destination(root: &Root, record_dir: Option<&str>, dir: Option<&str>) -> Result<PathBuf, String> {
-    let raw = dir.filter(|path| !path.is_empty()).or(record_dir)
-        .ok_or("记录没有输出目录")?;
-    resolve(&root.path, &root.path, raw, true)
+fn destination(record_dir: Option<&str>, dir: Option<&str>) -> Result<PathBuf, String> {
+    let raw = dir.filter(|path| !path.is_empty())
+        .or(record_dir.filter(|path| !path.is_empty()))
+        .ok_or("记录没有输出目录，请传入 output_dir")?;
+    let path = parse(raw, true)?;
+    if !path.is_absolute() {
+        return Err("输出目录必须是本机绝对路径".into());
+    }
+    Ok(path)
 }
 
-pub fn open(handle: &std::sync::Arc<AppState>, record: &TaskDetail) -> Result<(), String> {
-    let root = Root::new(&business::load(handle)?)?;
-    let dir = destination(&root, record.output_dir.as_deref(), None)?;
-    let _guard = root.directory(&dir, Mode::Existing)?;
+pub fn open(record: &TaskDetail) -> Result<(), String> {
+    let dir = destination(record.output_dir.as_deref(), None)?;
+    directory_chain(&dir, Mode::Existing)?;
     win::show_folder(&string(&dir)?)
 }
 
@@ -340,25 +318,23 @@ fn render(record: &TaskDetail, formats: &[String], speakers: bool) -> Result<Vec
 }
 
 pub fn export(
-    handle: &std::sync::Arc<AppState>,
     record: &TaskDetail,
     formats: &[String],
     speakers: bool,
     output_dir: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    save(&business::load(handle)?, record, formats, speakers, output_dir)
+    save(record, formats, speakers, output_dir)
 }
 
-fn save(settings: &Settings, record: &TaskDetail, formats: &[String], speakers: bool, output_dir: Option<&str>) -> Result<Vec<String>, String> {
-    let root = Root::new(settings)?;
-    let dir = destination(&root, record.output_dir.as_deref(), output_dir)?;
+fn save(record: &TaskDetail, formats: &[String], speakers: bool, output_dir: Option<&str>) -> Result<Vec<String>, String> {
+    let dir = destination(record.output_dir.as_deref(), output_dir)?;
     let base = match record.summary.name.as_deref() {
         Some("manual" | "mcp" | "ai") | None => "转写结果",
         Some(name) => stem(name)?,
     };
     let payloads = render(record, formats, speakers)?;
-    let chain = root.directory(&dir, Mode::Create)?;
-    let parent = chain.last().or(root.ancestors.last()).ok_or(BAD_DIR)?;
+    let chain = directory_chain(&dir, Mode::Create)?;
+    let parent = chain.last().ok_or(BAD_DIR)?;
     let mut staged = Vec::new();
     for (_, data) in &payloads {
         let mut temp = win::Staged::new(parent)?;
@@ -456,11 +432,11 @@ mod win {
         let mut mapping = [0; 1024];
         // 拒绝映射网络盘、SUBST 和任意 DOS 设备别名；只接受本机卷。
         let n = unsafe { QueryDosDeviceW(wide(&path[..2]).as_ptr(), mapping.as_mut_ptr(), mapping.len() as u32) };
-        let device = String::from_utf16(mapping[..n as usize].split(|&c| c == 0).next().unwrap_or_default()).map_err(|_| NO_ROOT)?;
+        let device = String::from_utf16(mapping[..n as usize].split(|&c| c == 0).next().unwrap_or_default()).map_err(|_| LOCAL_ONLY)?;
         if !device.strip_prefix(r"\Device\HarddiskVolume").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
             || !matches!(unsafe { GetDriveTypeW(wide(path).as_ptr()) }, 2 | 3)
         {
-            return Err(NO_ROOT.into());
+            return Err(LOCAL_ONLY.into());
         }
         let file = OpenOptions::new().access_mode(READ_ATTR | TRAVERSE | SYNCHRONIZE).share_mode(DIRECTORY_SHARE)
             .custom_flags(0x02000000 | 0x00200000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
@@ -636,34 +612,38 @@ mod tests {
             fs::create_dir(&path).unwrap();
             Self(path)
         }
-        fn settings(&self) -> Settings {
-            Settings { workspace: string(&self.0).unwrap(), ..Settings::default() }
-        }
     }
     impl Drop for Sandbox {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
 
     #[test]
-    fn reject_ambiguous_and_external_paths_before_io() {
-        let root = Path::new(r"C:\授权");
+    fn reject_ambiguous_paths_before_io() {
+        let cwd = r"C:\工作";
         for bad in [r"\\server\share\1.wav", r"\\?\C:\授权\1.wav", r"\\.\pipe\x",
             r"\??\C:\授权", "//server/share", r"C:1.wav", r"\1.wav", "../x", r"子目录\..\x",
-            r"C:\授权外\x", r"C:\授权\a.wav:b", "a.wav::$DATA", "a. ", "a.", "a\0b",
+            r"C:\授权\a.wav:b", "a.wav::$DATA", "a. ", "a.", "a\0b",
             "a/./b", "a//b", "cOn.wav", "LPT¹.txt", "COM2 .wav", "NUL.tar.gz", "conout$",
             "https://example.com/file.wav", "x?y", "*", ""] {
-            assert!(resolve(root, root, bad, false).is_err(), "{bad:?}");
+            assert!(resolve_path(cwd, bad, false).is_err(), "{bad:?}");
         }
-        assert_eq!(resolve(root, root, "c:/授权/新/录音🎙.wav", false).unwrap(), root.join(r"新\录音🎙.wav"));
+        assert_eq!(resolve_path("", r"c:/授权/新/录音🎙.wav", false).unwrap(),
+            PathBuf::from(r"c:\授权\新\录音🎙.wav"));
+        assert_eq!(resolve_path(cwd, r"新/录音🎙.wav", false).unwrap(),
+            Path::new(cwd).join(r"新\录音🎙.wav"));
+        assert_eq!(resolve_path(cwd, r"D:\其他项目\录音.wav", false).unwrap(),
+            PathBuf::from(r"D:\其他项目\录音.wav"));
+        assert!(resolve_path("", "relative.wav", false).is_err());
+        assert!(resolve_path("relative", "relative.wav", false).is_err());
         assert!(component(&"🎙".repeat(128)).is_err());
         assert!(stem("a.wav.exe").is_err());
-        assert!(check_settings(&Settings::default()).is_ok());
-        assert!(check_settings(&Settings { mcp_enabled: true, ..Settings::default() }).is_err());
-        assert!(prepare(&Settings::default(), "", "1.wav", None).is_err());
+        assert!(prepare("", "1.wav", None).is_err());
+        assert!(resolve_directory(cwd, r"..\外面").is_err());
+        assert!(resolve_directory(cwd, "子目录/..").is_err());
     }
 
     #[test]
-    fn short_workspace_alias_keeps_input_checks() {
+    fn short_path_alias_keeps_input_checks() {
         use std::os::windows::ffi::OsStrExt;
         #[link(name = "kernel32")]
         extern "system" {
@@ -675,43 +655,45 @@ mod tests {
         let len = unsafe { GetShortPathNameW(long.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         assert!(len > 0 && len < buf.len());
         // 禁用 8.3 名称的卷会原样返回长名。
-        let mut settings = dir.settings();
-        settings.workspace = String::from_utf16(&buf[..len]).unwrap();
+        let short = String::from_utf16(&buf[..len]).unwrap();
         let file = dir.0.join("录音.wav");
         fs::write(&file, b"RIFF\0\0\0\0WAVE").unwrap();
-        let (path, _) = prepare(&settings, "", "录音.wav", None).unwrap();
-        drop(guard_input(&settings, &path).unwrap());
+        let (path, output) = prepare(&short, "录音.wav", Some(&short)).unwrap();
+        assert_eq!(output, string(Path::new(&short)).unwrap());
+        drop(guard_input(&path).unwrap());
         fs::hard_link(&file, dir.0.join("link.wav")).unwrap();
-        assert!(guard_input(&settings, &path).is_err());
+        assert!(guard_input(&path).is_err());
     }
 
     #[test]
     fn prepare_is_read_only_and_guard_revalidates_on_dequeue() {
         let dir = Sandbox::new();
         let elsewhere = Sandbox::new();
-        let mut settings = dir.settings();
         let sub = dir.0.join("中文 目录");
         fs::create_dir(&sub).unwrap();
         let file = sub.join("语音🎙.WAV");
         fs::write(&file, b"RIFF\0\0\0\0WAVE").unwrap();
-        let (path, output) = prepare(&settings, sub.to_str().unwrap(), "语音🎙.WAV", None).unwrap();
+        let (path, output) = prepare(dir.0.to_str().unwrap(), r"中文 目录\语音🎙.WAV", None).unwrap();
         assert_eq!(path, string(&file).unwrap());
         assert_eq!(output, string(&sub.join("语音🎙")).unwrap());
         assert!(!Path::new(&output).exists());
-        assert_eq!(prepare(&settings, elsewhere.0.to_str().unwrap(), &path, None).unwrap().1,
-            string(&dir.0.join("语音🎙")).unwrap());
-        assert!(prepare(&settings, "", &path, elsewhere.0.to_str()).is_err());
-        let lock = guard_input(&settings, &path).unwrap();
+        // 输入绝对路径可直接跨目录，不再受旧工作区根约束。
+        assert_eq!(prepare(elsewhere.0.to_str().unwrap(), &path, None).unwrap().1, output);
+        let (resolved_path, explicit_output) =
+            prepare(elsewhere.0.to_str().unwrap(), &path, Some("新输出")).unwrap();
+        assert_eq!(resolved_path, path);
+        assert_eq!(explicit_output, string(&elsewhere.0.join("新输出")).unwrap());
+        assert!(prepare("", r"中文 目录\语音🎙.WAV", Some(&output)).is_err());
+        assert!(prepare(dir.0.to_str().unwrap(), &path, Some(&path)).is_err());
+        let lock = guard_input(&path).unwrap();
         assert!(fs::rename(&file, sub.join("other.wav")).is_err());
         assert!(fs::rename(&sub, dir.0.join("other")).is_err());
         drop(lock);
         fs::hard_link(&file, dir.0.join("别名.wav")).unwrap();
-        assert!(guard_input(&settings, &path).is_err());
+        assert!(guard_input(&path).is_err());
         fs::remove_file(dir.0.join("别名.wav")).unwrap();
         fs::write(&file, b"#EXTM3U\n").unwrap();
-        assert!(guard_input(&settings, &path).is_err());
-        settings.output_dir = path;
-        assert!(check_settings(&settings).is_err());
+        assert!(guard_input(&path).is_err());
     }
 
     #[test]
@@ -719,16 +701,16 @@ mod tests {
         use std::os::windows::fs::{symlink_dir, symlink_file};
         let dir = Sandbox::new();
         let outside = Sandbox::new();
-        let settings = dir.settings();
         let file = outside.0.join("a.mp3");
         fs::write(&file, b"ID3data").unwrap();
         if symlink_file(&file, dir.0.join("a.mp3")).is_ok() {
-            assert!(prepare(&settings, "", "a.mp3", None).is_err());
+            assert!(prepare(dir.0.to_str().unwrap(), "a.mp3", None).is_err());
         }
         if symlink_dir(&outside.0, dir.0.join("link")).is_ok() {
-            assert!(prepare(&settings, "", "link/a.mp3", None).is_err());
-            let record = detail("a.mp3", "x", Some("link/sub".into()));
-            assert!(save(&settings, &record, &["txt".into()], false, None).is_err());
+            assert!(prepare(dir.0.to_str().unwrap(), "link/a.mp3", None).is_err());
+            let linked_output = dir.0.join("link").join("sub");
+            let record = detail("a.mp3", "x", Some(string(&linked_output).unwrap()));
+            assert!(save(&record, &["txt".into()], false, None).is_err());
             assert!(!outside.0.join("sub").exists());
         }
     }
@@ -767,16 +749,15 @@ mod tests {
     }
 
     #[test]
-    fn export_to_guarded_input_directory_keeps_input_and_parent_locked() {
+    fn export_to_input_directory_keeps_input_and_parent_locked() {
         let dir = Sandbox::new();
-        let settings = dir.settings();
         for dest in [dir.0.clone(), dir.0.join("子目录")] {
             fs::create_dir_all(&dest).unwrap();
             let input = dest.join("会议.wav");
             fs::write(&input, b"RIFF\0\0\0\0WAVE").unwrap();
-            let guard = guard_input(&settings, input.to_str().unwrap()).unwrap();
+            let guard = guard_input(input.to_str().unwrap()).unwrap();
             let row = detail("会议.wav", "正文", Some(string(&dest).unwrap()));
-            let paths = save(&settings, &row, &["txt".into()], false, None).unwrap();
+            let paths = save(&row, &["txt".into()], false, None).unwrap();
             assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "正文");
             assert!(fs::rename(&input, dest.join("other.wav")).is_err());
             assert!(fs::OpenOptions::new().write(true).open(&input).is_err());
@@ -789,7 +770,6 @@ mod tests {
     #[test]
     fn publish_long_paths_without_overwrite_or_partial_sets() {
         let dir = Sandbox::new();
-        let settings = dir.settings();
         let dest = dir.0.join("长".repeat(124)).join("🎙".repeat(80));
         fs::create_dir_all(&dest).unwrap();
         let old = dest.join("原稿.json");
@@ -797,7 +777,7 @@ mod tests {
         let mut record = detail("原稿.mp3", "文字", Some(string(&dest).unwrap()));
         record.summary.source = TaskSource::Mcp;
         let formats = ["txt", "md", "json", "meta"].map(String::from);
-        let paths = save(&settings, &record, &formats, false, None).unwrap();
+        let paths = save(&record, &formats, false, None).unwrap();
         assert_eq!(paths.len(), 4);
         assert!(paths.iter().all(|p| p.contains("原稿 (1).") && Path::new(p).is_file()));
         assert_eq!(fs::read(old).unwrap(), b"old");
@@ -809,7 +789,7 @@ mod tests {
         assert!(meta.get("text").is_none());
         assert_eq!(meta["model"], "test");
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 5);
-        let again = save(&settings, &record, &formats, false, None).unwrap();
+        let again = save(&record, &formats, false, None).unwrap();
         assert!(again.iter().all(|p| p.contains("原稿 (2).")));
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 9);
     }

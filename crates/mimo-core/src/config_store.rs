@@ -150,8 +150,6 @@ pub(crate) struct BusinessSettings {
     pub qwen: qwen::Options,
     pub concurrency: usize,
     pub rpm: usize,
-    pub workspace: String,
-    pub output_dir: String,
     pub mcp_enabled: bool,
 }
 
@@ -162,8 +160,6 @@ impl Default for BusinessSettings {
             qwen: qwen::Options::default(),
             concurrency: crate::constants::ASR_MAX_CONCURRENT,
             rpm: crate::constants::ASR_RPM_LIMIT,
-            workspace: String::new(),
-            output_dir: String::new(),
             mcp_enabled: false,
         }
     }
@@ -627,8 +623,6 @@ fn business_snapshot_typed_from_doc(doc: &SettingsDocument) -> crate::business::
         qwen_key_revision: snapshot.qwen_key_revision,
         concurrency: settings.concurrency,
         rpm: settings.rpm,
-        workspace: settings.workspace,
-        output_dir: settings.output_dir,
         mcp_enabled: settings.mcp_enabled,
         executable: snapshot.executable,
     }
@@ -720,14 +714,17 @@ fn load_repository(path: &Path) -> SettingsRepoState {
     }
 }
 
-/// 旧版曾持久化 Qwen 连接字段；现在地址固定，仅在加载时清洗，不再暴露到结构或接口。
-fn strip_legacy_qwen_fields(value: &mut Value) {
-    if let Some(qwen) = value
-        .get_mut("business")
-        .and_then(|business| business.get_mut("qwen"))
-        .and_then(Value::as_object_mut)
-    {
-        for field in ["region", "workspace_id", "base_url"] {
+/// 旧版曾持久化 Qwen 连接字段、SSE 开关与 MCP 工作区/默认输出目录；现在这些配置已移除，
+/// 仅在加载时清洗，不再暴露到结构或接口，原文件在未保存前保持不变。
+fn strip_legacy_settings_fields(value: &mut Value) {
+    let Some(business) = value.get_mut("business").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for field in ["workspace", "output_dir"] {
+        business.remove(field);
+    }
+    if let Some(qwen) = business.get_mut("qwen").and_then(Value::as_object_mut) {
+        for field in ["region", "workspace_id", "base_url", "sse"] {
             qwen.remove(field);
         }
     }
@@ -738,7 +735,7 @@ fn decode_document(text: &str) -> Result<SettingsDocument, LoadError> {
     let plaintext = Zeroizing::new(dpapi::decrypt(&encoded).map_err(|_| LoadError::Corrupt)?);
     let probe: SchemaProbe = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
     let mut value: Value = serde_json::from_slice(&plaintext).map_err(|_| LoadError::Corrupt)?;
-    strip_legacy_qwen_fields(&mut value);
+    strip_legacy_settings_fields(&mut value);
     if probe.schema_version > SETTINGS_SCHEMA_VERSION {
         let doc = serde_json::from_value(value).unwrap_or_else(|_| SettingsDocument::default_doc());
         return Err(LoadError::Future(Box::new(doc)));
@@ -859,25 +856,7 @@ fn validate_business(doc: &SettingsDocument) -> Result<(), String> {
     if let Some(key) = doc.credentials.qwen_key() {
         validate_qwen_key(key.expose())?;
     }
-    if settings.mcp_enabled && settings.workspace.is_empty() {
-        return Err("请先在应用中授权 MCP 工作区".into());
-    }
-    let runtime = crate::business::Settings {
-        provider: settings.provider.clone(),
-        qwen: settings.qwen.clone(),
-        qwen_key: doc
-            .credentials
-            .qwen_key()
-            .cloned()
-            .unwrap_or_default(),
-        concurrency: settings.concurrency,
-        rpm: settings.rpm,
-        workspace: settings.workspace.clone(),
-        output_dir: settings.output_dir.clone(),
-        mcp_enabled: settings.mcp_enabled,
-        slice_seconds: doc.config.slice_seconds,
-    };
-    crate::outputs::check_settings(&runtime)
+    Ok(())
 }
 
 fn validate_qwen_key(key: &str) -> Result<(), String> {
@@ -969,8 +948,6 @@ fn business_typed_conflict(
     typed_field_conflict(&current.provider, &base.provider, patch.provider.as_ref())
         || typed_field_conflict(&current.concurrency, &base.concurrency, patch.concurrency.as_ref())
         || typed_field_conflict(&current.rpm, &base.rpm, patch.rpm.as_ref())
-        || typed_field_conflict(&current.workspace, &base.workspace, patch.workspace.as_ref())
-        || typed_field_conflict(&current.output_dir, &base.output_dir, patch.output_dir.as_ref())
         || typed_field_conflict(&current.mcp_enabled, &base.mcp_enabled, patch.mcp_enabled.as_ref())
         || patch.qwen.as_ref().is_some_and(|patch| {
             typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
@@ -979,7 +956,6 @@ fn business_typed_conflict(
                 || typed_field_conflict(&current.qwen.vocabulary, &base.qwen.vocabulary, patch.vocabulary.as_ref())
                 || typed_field_conflict(&current.qwen.vocabulary_id, &base.qwen.vocabulary_id, patch.vocabulary_id.as_ref())
                 || typed_field_conflict(&current.qwen.context, &base.qwen.context, patch.context.as_ref())
-                || typed_field_conflict(&current.qwen.sse, &base.qwen.sse, patch.sse.as_ref())
         })
 }
 
@@ -997,8 +973,6 @@ fn apply_business_typed_patch(
     if let Some(provider) = &patch.provider { doc.business.provider.clone_from(provider); }
     if let Some(concurrency) = patch.concurrency { doc.business.concurrency = concurrency; }
     if let Some(rpm) = patch.rpm { doc.business.rpm = rpm; }
-    if let Some(workspace) = &patch.workspace { doc.business.workspace.clone_from(workspace); }
-    if let Some(output_dir) = &patch.output_dir { doc.business.output_dir.clone_from(output_dir); }
     if let Some(enabled) = patch.mcp_enabled { doc.business.mcp_enabled = enabled; }
     if let Some(qwen) = &patch.qwen {
         let options = &mut doc.business.qwen;
@@ -1008,7 +982,6 @@ fn apply_business_typed_patch(
         if let Some(value) = &qwen.vocabulary { options.vocabulary.clone_from(value); }
         if let Some(value) = &qwen.vocabulary_id { options.vocabulary_id.clone_from(value); }
         if let Some(value) = &qwen.context { options.context.clone_from(value); }
-        if let Some(value) = qwen.sse { options.sse = value; }
     }
     if let Some(secret) = qwen_key {
         if old_key.as_str() != secret.expose() {
@@ -1194,12 +1167,10 @@ mod tests {
     }
 
     #[test]
-    fn enabled_mcp_requires_an_authorized_workspace() {
+    fn enabled_mcp_no_longer_requires_a_workspace() {
         let mut doc = SettingsDocument::default_doc();
         doc.business.mcp_enabled = true;
-        assert!(validate_business(&doc)
-            .unwrap_err()
-            .contains("授权 MCP 工作区"));
+        assert!(validate_business(&doc).is_ok());
     }
 
     #[test]
@@ -1263,8 +1234,8 @@ mod tests {
     }
 
     #[test]
-    fn business_patch_rejects_removed_qwen_connection_fields() {
-        for removed in ["region", "workspace_id", "base_url"] {
+    fn business_patch_rejects_removed_connection_workspace_and_sse_fields() {
+        for removed in ["region", "workspace_id", "base_url", "sse"] {
             let mut doc = SettingsDocument::default_doc();
             let mut patch = serde_json::json!({"qwen": {}});
             patch["qwen"]
@@ -1273,31 +1244,42 @@ mod tests {
                 .insert(removed.into(), serde_json::json!("ignored"));
             assert!(apply_business_patch(&mut doc, &mut patch, None).is_err());
         }
-        let mut doc = SettingsDocument::default_doc();
-        let mut patch = serde_json::json!({"qwen": {"sse": false}});
-        apply_business_patch(&mut doc, &mut patch, None).unwrap();
-        assert!(!doc.business.qwen.sse);
+        for removed in ["workspace", "output_dir"] {
+            let mut doc = SettingsDocument::default_doc();
+            let mut patch = serde_json::json!({});
+            patch
+                .as_object_mut()
+                .unwrap()
+                .insert(removed.into(), serde_json::json!("C:/"));
+            assert!(apply_business_patch(&mut doc, &mut patch, None).is_err());
+        }
     }
 
     #[test]
-    fn legacy_qwen_connection_fields_are_stripped_when_decoding() {
+    fn legacy_connection_workspace_and_sse_fields_are_stripped_when_decoding() {
         let legacy = serde_json::json!({
             "schema_version": SETTINGS_SCHEMA_VERSION,
             "revision": 9,
-            "business": {"qwen": {
-                "region": "ap-southeast-1",
-                "workspace_id": "ws-test",
-                "base_url": "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1",
-                "keep_dialect": true,
-                "sse": false
-            }}
+            "business": {
+                "workspace": "C:/old-workspace",
+                "output_dir": "C:/old-output",
+                "qwen": {
+                    "region": "ap-southeast-1",
+                    "workspace_id": "ws-test",
+                    "base_url": "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1",
+                    "keep_dialect": true,
+                    "sse": false
+                }
+            }
         });
         let doc = decode_document(&encrypted_document(&legacy)).unwrap();
         assert_eq!(doc.revision, 9);
         assert!(doc.business.qwen.keep_dialect);
-        assert!(!doc.business.qwen.sse);
         let serialized = serde_json::to_value(&doc).unwrap();
-        for field in ["region", "workspace_id", "base_url"] {
+        for field in ["workspace", "output_dir"] {
+            assert!(serialized["business"].get(field).is_none());
+        }
+        for field in ["region", "workspace_id", "base_url", "sse"] {
             assert!(serialized["business"]["qwen"].get(field).is_none());
         }
 
@@ -1317,13 +1299,17 @@ mod tests {
         let legacy = serde_json::json!({
             "schema_version": SETTINGS_SCHEMA_VERSION,
             "revision": 4,
-            "business": {"qwen": {
-                "region": "cn-beijing",
-                "workspace_id": "ws-old",
-                "base_url": "https://ws-old.cn-beijing.maas.aliyuncs.com/api/v1",
-                "vocabulary_id": "v1",
-                "sse": false
-            }},
+            "business": {
+                "workspace": "C:/old-workspace",
+                "output_dir": "C:/old-output",
+                "qwen": {
+                    "region": "cn-beijing",
+                    "workspace_id": "ws-old",
+                    "base_url": "https://ws-old.cn-beijing.maas.aliyuncs.com/api/v1",
+                    "vocabulary_id": "v1",
+                    "sse": false
+                }
+            },
             "credentials": {"qwen_key": "test-key"}
         });
         std::fs::write(cfg::config_path(&paths), encrypted_document(&legacy)).unwrap();
@@ -1334,17 +1320,18 @@ mod tests {
         assert!(snapshot.credentials.qwen_configured);
         let runtime = repo.runtime_settings();
         assert_eq!(runtime.business.qwen.vocabulary_id, "v1");
-        assert!(!runtime.business.qwen.sse);
         assert_eq!(runtime.credentials.qwen_key().unwrap().expose(), "test-key");
         repo.set_theme(4, "dark".into()).await.unwrap();
     }
 
     #[tokio::test]
-    async fn future_settings_schema_with_legacy_qwen_fields_stays_readable() {
-        let (paths, _temp) = test_paths("future-legacy-qwen");
+    async fn future_settings_schema_with_legacy_fields_stays_readable() {
+        let (paths, _temp) = test_paths("future-legacy");
         let path = cfg::config_path(&paths);
         let mut future = serde_json::to_value(SettingsDocument::default_doc()).unwrap();
         future["schema_version"] = serde_json::json!(SETTINGS_SCHEMA_VERSION + 1);
+        future["business"]["workspace"] = serde_json::json!("C:/old-workspace");
+        future["business"]["output_dir"] = serde_json::json!("C:/old-output");
         future["business"]["qwen"]["region"] = serde_json::json!("cn-beijing");
         future["business"]["qwen"]["workspace_id"] = serde_json::json!("ws-future");
         future["business"]["qwen"]["base_url"] =
@@ -1358,7 +1345,6 @@ mod tests {
             .notice
             .as_deref()
             .is_some_and(|notice| notice.contains("较新版本")));
-        assert!(!repo.runtime_settings().business.qwen.sse);
         let error = repo.set_theme(0, "dark".into()).await.unwrap_err();
         assert_eq!(error.code, "VALIDATION");
         assert_eq!(std::fs::read(&path).unwrap(), before);

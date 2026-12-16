@@ -544,7 +544,7 @@ pub async fn process_and_transcribe(
     let prepared = (|| -> Result<_,String> {
         let settings=crate::business::load(&handle)?;
         let guard=if file_id.starts_with("mcp-") {
-            Some(crate::outputs::guard_input(&settings,&file_path)?)
+            Some(crate::outputs::guard_input(&file_path)?)
         } else {None};
         let flash = match settings.provider.as_str() {
             "mimo" => None,

@@ -197,8 +197,6 @@ pub struct Preferences {
     qwen_vocabulary_id: String,
     qwen_context: Vec<(String, String)>,
     mcp_enabled: bool,
-    workspace: String,
-    output_dir: String,
     executable: String,
     concurrency: String,
     rpm: String,
@@ -263,7 +261,7 @@ impl Preferences {
             logging:cfg.config.logging_enabled, base_logging:cfg.config.logging_enabled, base_business, base_qwen, qwen_key_configured:business.qwen_configured, qwen_key_input:String::new(), key_provider_focus:None, provider_keys, key_inputs:HashMap::new(), key_visible:HashMap::new(),
             qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect, qwen_lang_hints:q.language_hints.join(", "),
             qwen_vocabulary_text:vocabulary_text_value, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context,
-            mcp_enabled:business.mcp_enabled, workspace:business.workspace, output_dir:business.output_dir, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
+            mcp_enabled:business.mcp_enabled, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
             prompts:rows, selected_prompt:selected, prompt_title, prompt_content, prompt_close_confirm:false, close_after_prompt_save:false, close_requested:false, custom, custom_edit:CustomProviderInput::default(), custom_models:String::new(), providers:provider_rows, show_key:false, busy:false, error:None, notice:None, rx:mpsc::unbounded_channel().1, tx:mpsc::unbounded_channel().0, repaint_ctx:egui::Context::default(),
         }
     }
@@ -391,8 +389,6 @@ impl Preferences {
         let old=self.base_business.clone();
         if self.business_provider==old.provider { self.business_provider=view.provider.clone(); }
         if self.mcp_enabled==old.mcp_enabled { self.mcp_enabled=view.mcp_enabled; }
-        if self.workspace==old.workspace { self.workspace=view.workspace.clone(); }
-        if self.output_dir==old.output_dir { self.output_dir=view.output_dir.clone(); }
         if self.concurrency.trim().parse::<usize>().ok()==Some(old.concurrency) { self.concurrency=view.concurrency.to_string(); }
         if self.rpm.trim().parse::<usize>().ok()==Some(old.rpm) { self.rpm=view.rpm.to_string(); }
         self.executable=view.executable.as_ref().map(|path|path.display().to_string()).unwrap_or_default();
@@ -459,7 +455,7 @@ impl Preferences {
         });
     }
 
-    /// 统一保存转写、Qwen、并发/RPM、MCP 与工作区设置。
+    /// 统一保存转写、Qwen、并发/RPM 与 MCP 设置。
     fn save_business_all(&mut self, core:&Arc<AppState>) {
         if self.busy { return; }
         let concurrency = match self.concurrency.trim().parse::<usize>() {
@@ -478,11 +474,6 @@ impl Preferences {
                 return;
             }
         };
-        if self.mcp_enabled && self.workspace.trim().is_empty() {
-            self.notice=None;
-            self.error=Some("请先授权 MCP 工作区。".into());
-            return;
-        }
         let mut patch=BusinessSettingsPatch::default();
         if self.base_business.provider!=self.business_provider { patch.provider=Some(self.business_provider.clone()); }
         let current=self.qwen_value();
@@ -494,12 +485,9 @@ impl Preferences {
             vocabulary:(current.vocabulary!=base.vocabulary).then_some(current.vocabulary.clone()),
             vocabulary_id:(current.vocabulary_id!=base.vocabulary_id).then_some(current.vocabulary_id.clone()),
             context:(current.context!=base.context).then_some(current.context.clone()),
-            sse:(!base.sse).then_some(true),
         };
         if !qwen.is_empty() { patch.qwen=Some(qwen); }
         if self.base_business.mcp_enabled!=self.mcp_enabled { patch.mcp_enabled=Some(self.mcp_enabled); }
-        if self.base_business.workspace!=self.workspace { patch.workspace=Some(self.workspace.clone()); }
-        if self.base_business.output_dir!=self.output_dir { patch.output_dir=Some(self.output_dir.clone()); }
         if self.base_business.concurrency!=concurrency { patch.concurrency=Some(concurrency); }
         if self.base_business.rpm!=rpm { patch.rpm=Some(rpm); }
         let asr_changed=self.business_provider=="mimo" && self.asr_provider!=self.base_asr_provider;
@@ -543,7 +531,7 @@ impl Preferences {
         let language_hints=if self.qwen_speaker{Vec::new()}else{self.qwen_lang_hints.split(',').map(str::trim).filter(|value|!value.is_empty()).map(str::to_owned).collect()};
         QwenOptions {
             speaker_diarization_enabled:self.qwen_speaker, keep_dialect:self.qwen_keep_dialect&&!self.qwen_speaker,
-            language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context, sse:true,
+            language_hints, vocabulary, vocabulary_id:self.qwen_vocabulary_id.clone(), context,
         }
     }
 
@@ -1089,21 +1077,12 @@ impl Preferences {
     fn mcp_section(&mut self, ui: &mut egui::Ui, core: &Arc<AppState>) {
         components::section_divider(ui, "MCP");
         components::field(ui, "内置 MCP", |ui| {
-            let can_enable = self.mcp_enabled || !self.workspace.trim().is_empty();
-            ui.add_enabled_ui(can_enable, |ui| {
-                ui.checkbox(&mut self.mcp_enabled, "启用内置 MCP");
-            });
-            components::field_hint(ui, "必须先授权根目录。客户端工作目录在授权范围内时优先使用；未授权时拒绝访问。");
-        });
-        components::field(ui, "工作区目录", |ui| {
-            components::text_input(ui, &mut self.workspace, "授权根目录");
-        });
-        components::field(ui, "输出目录", |ui| {
-            components::text_input(ui, &mut self.output_dir, "默认输出目录");
+            ui.checkbox(&mut self.mcp_enabled, "启用内置 MCP");
+            components::field_hint(ui, "开启后，客户端每次调用直接传入音视频路径和输出目录；不再限制工作区，仍会校验本机路径、媒体文件与链接。");
         });
         components::field(ui, "可执行文件", |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.executable).desired_width(f32::INFINITY).interactive(false));
-            components::field_hint(ui, "MCP 可执行文件由应用托管，设置页仅允许查看；请只授权可信工作区。");
+            components::field_hint(ui, "MCP 可执行文件由应用托管，设置页仅允许查看；请只允许可信的本机客户端连接。");
         });
         components::muted(ui, "转写并发数与每分钟请求上限同时影响 MCP 请求，请在“转文字”中调整。");
         ui.add_space(design::SPACE_4);
@@ -1297,8 +1276,7 @@ mod tests {
     fn typed_business_snapshot_exposes_key_status() {
         let snapshot=BusinessSettingsSnapshot {
             provider:"mimo".into(), qwen:QwenOptions::default(), qwen_configured:true,
-            qwen_key_revision:0, concurrency:1, rpm:60, workspace:String::new(),
-            output_dir:String::new(), mcp_enabled:false, executable:None,
+            qwen_key_revision:0, concurrency:1, rpm:60, mcp_enabled:false, executable:None,
         };
         assert!(snapshot.qwen_configured);
     }
@@ -1312,9 +1290,8 @@ mod tests {
         assert_eq!(options.vocabulary["Qwen Flash"],50);
         assert_eq!(options.vocabulary["阿里云百炼"],3);
         assert_eq!(options.vocabulary.len(),3);
-        assert!(options.sse);
         let value=serde_json::to_value(&options).unwrap();
-        for field in ["region","workspace_id","base_url"] {
+        for field in ["region","workspace_id","base_url","sse"] {
             assert!(value.get(field).is_none());
         }
     }
@@ -1329,13 +1306,13 @@ mod tests {
                 polish_model:String::new(),base_polish_model:String::new(),logging:true,base_logging:true,
                 base_business:BusinessSettingsSnapshot {
                     provider:"mimo".into(),qwen:QwenOptions::default(),qwen_configured:false,qwen_key_revision:0,
-                    concurrency:1,rpm:60,workspace:String::new(),output_dir:String::new(),mcp_enabled:false,executable:None,
+                    concurrency:1,rpm:60,mcp_enabled:false,executable:None,
                 },
                 base_qwen:QwenOptions::default(),qwen_key_configured:false,qwen_key_input:String::new(),
                 key_provider_focus:None,provider_keys:HashMap::new(),key_inputs:HashMap::new(),key_visible:HashMap::new(),
                 qwen_speaker:false,
                 qwen_keep_dialect:false,qwen_lang_hints:String::new(),qwen_vocabulary_text:String::new(),qwen_vocabulary_id:String::new(),
-                qwen_context:vec![],mcp_enabled:false,workspace:String::new(),output_dir:String::new(),
+                qwen_context:vec![],mcp_enabled:false,
                 executable:String::new(),concurrency:"1".into(),rpm:"60".into(),prompts:vec![],selected_prompt:String::new(),
                 prompt_title:String::new(),prompt_content:String::new(),prompt_close_confirm:false,close_after_prompt_save:false,close_requested:false,
                 custom:vec![],custom_edit:CustomProviderInput::default(),custom_models:String::new(),providers:vec![],show_key:false,
