@@ -1078,7 +1078,7 @@ impl Preferences {
         components::section_divider(ui, "MCP");
         components::field(ui, "内置 MCP", |ui| {
             ui.checkbox(&mut self.mcp_enabled, "启用内置 MCP");
-            components::field_hint(ui, "开启后，客户端每次调用直接传入音视频路径和输出目录；不再限制工作区，仍会校验本机路径、媒体文件与链接。");
+            components::field_hint(ui, "开启后，客户端每次调用直接传入音视频路径和输出目录；文件访问权限由调用方（agent）管理。");
         });
         components::field(ui, "可执行文件", |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.executable).desired_width(f32::INFINITY).interactive(false));

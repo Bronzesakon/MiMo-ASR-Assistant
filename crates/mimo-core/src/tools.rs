@@ -164,7 +164,7 @@ async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,
     for(i,path) in paths.iter().enumerate(){
         match outputs::prepare(cwd,path.as_str().ok_or("无效文件名")?,Some(output_dir)){
             Ok((path,dir))=>{indices.push(i);items.push(SubmitItem{id:business::next_id(),path,output_dir:dir});}
-            Err(_)=>results[i]=json!({"status":"rejected","error":"请检查音视频格式、路径、文件存在性和输出目录"}),
+            Err(_)=>results[i]=json!({"status":"rejected","error":"请检查输入文件是否存在以及输出目录是否可用"}),
         }
     }
     if !items.is_empty(){

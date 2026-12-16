@@ -6,15 +6,15 @@
 {"mcpServers":{"mimo":{"command":"C:/Apps/MiMo/mimo-asr-assistant.exe","args":["--mcp"]}}}
 ```
 
-以上仅为路径示例。主程序必须正在运行；同一 EXE 的 `--mcp` 模式只将标准输入输出转接至本机 Windows 命名管道，不需要 Node、Python 或监听 HTTP 端口。关闭主进程即断开。信任边界是当前 Windows 用户，不是单个 AI 客户端；启用前请确认同一用户下运行的客户端可信。开启后客户端可以查看应用记录和提示词，包括手动记录，并发起计费操作，也可以在每次调用指定的目录读取音视频、写入新的导出文件。导出文件为明文。
+以上仅为路径示例。主程序必须正在运行；同一 EXE 的 `--mcp` 模式只将标准输入输出转接至本机 Windows 命名管道，不需要 Node、Python 或监听 HTTP 端口。关闭主进程即断开。信任边界是当前 Windows 用户，不是单个 AI 客户端；启用前请确认同一用户下运行的客户端可信。开启后客户端可以查看应用记录和提示词，包括手动记录，并发起计费操作，也可以在每次调用指定的目录读取音视频、写入新的导出文件。应用不再做工作区限制或路径/链接/媒体头安全校验，文件访问权限由 agent 的权限管理负责；导出文件为明文。
 
 ## 常用调用
 
 1. 标准 MCP `initialize`、`notifications/initialized`、`tools/list`，然后用 `tools/call` 调用 `capabilities`、`settings` 和 `queue`。密钥只显示掩码。`set_key` 参数 `{"provider":"qwen"}` 仅唤起应用，请在本机填入，之后用 `settings` 检查。切勿向 AI 发送密钥。
 2. `configure` 每次提交一个设置，例如 `{"provider":"qwen"}`、`{"concurrency":2}` 或 `{"qwen":{"speaker_diarization_enabled":true,"language_hints":[],"keep_dialect":false}}`。多字段百炼参数变更需要本机确认。`qwen` 只接受识别参数，不接受 `base_url`、`region`、`workspace_id` 或 `sse`；官方地址固定，API Key 决定业务空间，SSE 固定启用。应用设置和 MCP 均不提供工作区目录、默认输出目录或 SSE 开关。切片沿用原选项，RPM 上限为应用保守值 90。服务端原生润色不提供开关。
-3. `submit` 示例 `{"paths":["C:/音频/会议.wav","D:/项目/复盘.mp4"],"output_dir":"D:/转写输出"}`。`paths` 与 `output_dir` 每次调用必填；输入路径可以是本机绝对路径，相对路径按 MCP 客户端启动工作目录解析（`output_dir` 同理）。输出目录不存在时在导出阶段创建。仅接受本机固定磁盘路径，禁止 UNC/网络盘、设备路径、盘符相对路径、ADS 数据流、目录穿越以及符号链接/重解析点和硬链接；输入还会按扩展名及文件头校验为普通音视频文件。输入按项返回回执，重复提交应先查原记录。
+3. `submit` 示例 `{"paths":["C:/音频/会议.wav","D:/项目/复盘.mp4"],"output_dir":"D:/转写输出"}`。`paths` 与 `output_dir` 每次调用必填；输入路径可以是绝对路径或相对路径，相对路径按 MCP 客户端启动工作目录解析（`output_dir` 同理）。应用只检查输入文件存在且为普通文件、输出路径可用，并在导出时创建缺失的输出目录；不再做工作区、盘符、设备路径、ADS、穿越、链接/重解析点、硬链接或媒体头的安全校验，访问权限和输入格式由 agent/调用方自行保证。输入按项返回回执，重复提交应先查原记录。
 4. `records` 不传参数列出记录，传 `id` 取详情。`wait` 传 `id` 与可选的 `timeout_seconds`（1 至 30）；`timed_out` 仅代表等待到期。长任务可继续等待。`task` 的 `action` 支持 `pause`、`resume`、`cancel`、`retry`。主程序重启不假定在途请求成功，请查看记录再重试。
 5. `prompts` 的 `action` 支持 `list`、`select`、`create`、`update`、`sort`。`polish` 可指定 `prompt_id`，`cancel_polish` 停止规整。规整会将文本与提示词发送至所选模型。
 6. MCP 转写自动导出 `txt`、`json`、`meta` 到该任务提交时指定的 `output_dir`。`export` 可再传 `formats`、`speakers` 和 `output_dir`（省略时使用记录保存的输出目录）；`open_output` 打开记录输出目录。每片的说话人编号独立，必须以片序号和 `speaker_id` 共同定位。MiMo 不提供的字段不能作为真实时间戳使用。
 
-不提供任意文件读取接口、URL、进程或数据库操作。不允许 MCP 自行修改 MCP 开关、服务商密钥或删除数据；文件操作仅能通过 `submit` 输入与 `export` 新建导出文件。关闭 MCP 不取消已经进入应用队列的业务任务。
+不提供任意文件读取接口、URL、进程或数据库操作。不允许 MCP 自行修改 MCP 开关、服务商密钥或删除数据；输入与导出路径由调用方直接提供，访问权限由客户端权限管理负责。关闭 MCP 不取消已经进入应用队列的业务任务。

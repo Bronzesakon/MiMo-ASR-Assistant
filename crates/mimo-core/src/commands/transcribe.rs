@@ -543,17 +543,14 @@ pub async fn process_and_transcribe(
 
     let prepared = (|| -> Result<_,String> {
         let settings=crate::business::load(&handle)?;
-        let guard=if file_id.starts_with("mcp-") {
-            Some(crate::outputs::guard_input(&file_path)?)
-        } else {None};
         let flash = match settings.provider.as_str() {
             "mimo" => None,
             "qwen" => Some(qwen::Session::new(settings.qwen, settings.qwen_key)?),
             _ => return Err("无效的转写服务商".into()),
         };
-        Ok((guard, flash, settings.slice_seconds))
+        Ok((flash, settings.slice_seconds))
     })();
-    let (_input_guard,mut flash,slice_sec)=match prepared {
+    let (mut flash,slice_sec)=match prepared {
         Ok(p)=>p,
         Err(error)=>{
             envelope.emit("transcription-error", crate::state::TranscriptionErrorPayload {
