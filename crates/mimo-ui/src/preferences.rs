@@ -664,7 +664,7 @@ impl Preferences {
         let p = design::current_palette(ui);
         components::section_divider(ui, "转文字");
         let provider_label = if self.business_provider == "qwen" {
-            "Qwen Audio 3.1 Flash · qwen-audio-3.1-asr-flash".to_owned()
+            "Qwen Audio 3.1 Flash".to_owned()
         } else {
             "MiMo-V2.5-ASR".to_owned()
         };
@@ -674,7 +674,7 @@ impl Preferences {
                 .selected_text(RichText::new(provider_label).size(13.0).color(p.text))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.business_provider, "mimo".to_owned(), "MiMo-V2.5-ASR");
-                    ui.selectable_value(&mut self.business_provider, "qwen".to_owned(), "Qwen Audio 3.1 Flash · qwen-audio-3.1-asr-flash");
+                    ui.selectable_value(&mut self.business_provider, "qwen".to_owned(), "Qwen Audio 3.1 Flash");
                 });
         });
         if self.business_provider == "mimo" {
