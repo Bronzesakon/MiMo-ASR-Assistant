@@ -4,7 +4,7 @@ use crate::AppState;
 use tokio::time::timeout;
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-// 覆盖工具自身的 30 秒 wait 及最后一次 UI 往返，仍短于代理超时。
+// 覆盖队列与导出操作的 UI 往返，仍短于代理超时。
 const CALL_TIMEOUT: Duration = Duration::from_secs(55);
 
 pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -163,7 +163,7 @@ impl Audit {
 
     fn arguments(&mut self, args: &Value) {
         match self.method.as_str() {
-            "task" | "records" | "wait" | "export" | "open_output" | "polish" | "cancel_polish" => self.tasks(args),
+            "task" | "records" | "export" | "open_output" | "polish" | "cancel_polish" => self.tasks(args),
             "configure" | "set_key" => {
                 for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "polish"] {
                     if args.get(key).is_some() { self.fields.push(key); }

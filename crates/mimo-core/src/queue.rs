@@ -32,6 +32,7 @@ pub enum Command {
     SettingsReload,
     Import(Vec<ImportItem>),
     Submit(Vec<SubmitItem>),
+    TaskStatus { id: String },
     TaskPause { id: String },
     TaskResume { id: String },
     TaskRetry { id: String, language: Option<String>, language_hints: Option<Vec<String>> },
@@ -264,6 +265,7 @@ impl Queue {
             })),
             Command::Records(None) => Ok(Receipt::Records(self.files.iter().map(TaskRecord::summary).collect())),
             Command::Records(Some(id)) => { let index = self.find(&id)?; Ok(Receipt::Record(Box::new(self.files[index].detail()))) }
+            Command::TaskStatus { id } => { let index = self.find(&id)?; Ok(Receipt::Task(self.files[index].summary())) }
             Command::PromptsList => Ok(Receipt::Prompts(records::prompts(app, PromptAction::List).await?)),
             Command::PromptSelect(id) => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Select(id)).await?)),
             Command::PromptCreate { title, content } => Ok(Receipt::Prompts(records::prompts(app, PromptAction::Create { title, content }).await?)),
@@ -403,7 +405,7 @@ pub(crate) fn start(app: Arc<AppState>, mut rx: mpsc::Receiver<Request>, limit: 
                 request = rx.recv() => {
                     let Some(request) = request else { break };
                     let Request { command, reply } = request;
-                    let dirty_after = !matches!(&command, Command::Queue | Command::Records(_) | Command::PromptsList | Command::PromptSelect(_) | Command::PromptCreate { .. } | Command::PromptUpdate { .. } | Command::PromptSort(_));
+                    let dirty_after = !matches!(&command, Command::Queue | Command::Records(_) | Command::TaskStatus { .. } | Command::PromptsList | Command::PromptSelect(_) | Command::PromptCreate { .. } | Command::PromptUpdate { .. } | Command::PromptSort(_));
                     let result = queue.command(&app, command).await;
                     let dirty = result.is_ok() && dirty_after;
                     response = Some((reply, result));

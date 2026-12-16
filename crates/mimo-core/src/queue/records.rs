@@ -392,6 +392,11 @@ mod typed_tests {
         assert_eq!(summary.status, Some(TaskStatus::Queued));
         assert_eq!(summary.duration_ms, 1234);
         assert_eq!(summary.polish_stage, Some(PolishStage::Sending));
+        let summary_value = serde_json::to_value(&summary).unwrap();
+        assert_eq!(summary_value["status"], "queued");
+        assert!(summary_value.get("text").is_none());
+        assert!(summary_value.get("polished_text").is_none());
+        assert!(summary_value.get("chunks").is_none());
         let value = serde_json::to_value(record.detail()).unwrap();
         assert_eq!(value["queuedOperation"], "polish");
         assert_eq!(value["polished_text"], "规整文本");

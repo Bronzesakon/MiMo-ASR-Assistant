@@ -1,7 +1,6 @@
 //! MCP adapters. No network client, task scheduler or model credentials live here.
 use crate::{business, queue::{self, Command, Receipt, SubmitItem}, outputs, provider, qwen};
 use serde_json::{json, Value};
-use std::time::Duration;
 use crate::AppState;
 
 const FLASH: &str = "qwen-audio-3.1-asr-flash";
@@ -26,9 +25,8 @@ pub fn list() -> Value {
         tool("set_key","在应用内请求用户填写指定服务商的密钥。禁止在对话或参数中提供密钥。",json!({"provider":{"enum":["qwen","mimo-api","mimo-token-plan"]}}),&["provider"]),
         tool("queue","查看运行与排队任务",json!({}),&[]),
         tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，可传按批次的语种提示，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string,"language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4}}),&["paths","output_dir"]),
-        tool("task","控制一个任务",json!({"id":string,"action":{"enum":["pause","resume","cancel","retry"]}}),&["id","action"]),
+        tool("task","查询或控制一个任务。status 返回轻量状态摘要",json!({"id":string,"action":{"enum":["status","pause","resume","cancel","retry"]}}),&["id","action"]),
         tool("records","不传 id 列出记录，传 id 获取全文、时间轴、分片、用量和文件",id.clone(),&[]),
-        tool("wait","等待转写及自动导出，超时不取消任务",json!({"id":string,"timeout_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["id"]),
         tool("export","导出记录，文件名冲突时自动改名",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt","md","json","meta"]},"minItems":1}}),&["id"]),
         tool("open_output","在本机打开任务输出目录",id.clone(),&["id"]),
         tool("polish","按当前模型与指定或已选提示词规整",json!({"id":string,"prompt_id":string}),&["id"]),
@@ -97,6 +95,7 @@ fn prompt_command(args:&Value)->Result<Command,String>{
 fn task_command(args:&Value)->Result<Command,String>{
     let id=args["id"].as_str().filter(|s|!s.trim().is_empty()).ok_or("参数无效")?.to_owned();
     match args["action"].as_str(){
+        Some("status")=>Ok(Command::TaskStatus{id}),
         Some("pause")=>Ok(Command::TaskPause{id}),
         Some("resume")=>Ok(Command::TaskResume{id}),
         Some("retry")=>Ok(Command::TaskRetry{id,language:None,language_hints:None}),
@@ -177,23 +176,17 @@ async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,
 }
 
 async fn record_operation(h:&std::sync::Arc<AppState>,name:&str,args:&Value,cwd:&str)->Result<Value,String>{
-    let end=tokio::time::Instant::now()+Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(15));
-    loop {
-        if !business::load(h)?.mcp_enabled{return Err("MCP 服务已停用".into());}
-        let receipt=queue::dispatch(h,Command::Records(Some(args["id"].as_str().unwrap_or_default().to_owned()))).await?;
-        let Receipt::Record(record)=receipt else{return Err("记录格式错误".into());};
-        match name {
-            "export"=>{
-                let formats:Vec<String>=serde_json::from_value(args.get("formats").cloned().unwrap_or_else(||json!(["txt","json","meta"]))).map_err(|_|"无效导出格式")?;
-                let dir=args["output_dir"].as_str().map(|raw|outputs::resolve_directory(cwd,raw)).transpose()?;
-                let paths=outputs::export(&record,&formats,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
-                return Ok(json!({"id":args["id"],"paths":paths}));
-            }
-            "open_output"=>{outputs::open(&record)?;return Ok(json!({"id":args["id"],"opened":true}));}
-            _ if record.summary.status.is_some_and(|status|status.is_terminal())=>return encode(&record),
-            _ if tokio::time::Instant::now()>=end=>{let status=encode(&record.summary.status)?;return Ok(json!({"id":args["id"],"status":status,"timed_out":true}));}
-            _=>tokio::time::sleep(Duration::from_millis(500)).await,
+    let receipt=queue::dispatch(h,Command::Records(Some(args["id"].as_str().unwrap_or_default().to_owned()))).await?;
+    let Receipt::Record(record)=receipt else{return Err("记录格式错误".into());};
+    match name {
+        "export"=>{
+            let formats:Vec<String>=serde_json::from_value(args.get("formats").cloned().unwrap_or_else(||json!(["txt","json","meta"]))).map_err(|_|"无效导出格式")?;
+            let dir=args["output_dir"].as_str().map(|raw|outputs::resolve_directory(cwd,raw)).transpose()?;
+            let paths=outputs::export(&record,&formats,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
+            Ok(json!({"id":args["id"],"paths":paths}))
         }
+        "open_output"=>{outputs::open(&record)?;Ok(json!({"id":args["id"],"opened":true}))}
+        _=>Err("未知记录操作".into()),
     }
 }
 
@@ -215,7 +208,7 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
             Ok(json!({"status":"awaiting_local_input","provider":args["provider"]}))
         }
         "submit"=>submit(h,&args,cwd).await,
-        "wait"|"export"|"open_output"=>record_operation(h,name,&args,cwd).await,
+        "export"|"open_output"=>record_operation(h,name,&args,cwd).await,
         "prompts"=>{
             if matches!(args["action"].as_str(),Some("update"|"sort")){confirm(h,"允许客户端修改或重新排序提示词？").await?;}
             dispatch_value(h,prompt_command(&args)?).await
@@ -236,11 +229,14 @@ mod tests {
     fn tool_boundary_is_closed(){
         let catalog=list();
         let schema=|n:&str| catalog.as_array().unwrap().iter().find(|t|t["name"]==n).unwrap()["inputSchema"].clone();
+        assert!(!catalog.as_array().unwrap().iter().any(|t|t["name"]=="wait"));
         assert!(validate(&schema("configure"),&json!({"workspace":"C:/"})).is_err());
         assert!(validate(&schema("configure"),&json!({"output_dir":"C:/"})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"sse":false}})).is_err());
         assert!(validate(&schema("set_key"),&json!({"provider":"qwen","key":"secret"})).is_err());
         assert!(validate(&schema("task"),&json!({"id":"a","action":"delete"})).is_err());
+        assert!(validate(&schema("task"),&json!({"id":"a","action":"status"})).is_ok());
+        assert_eq!(task_command(&json!({"id":"a","action":"status"})).unwrap(), Command::TaskStatus{id:"a".into()});
         assert!(validate(&schema("configure"),&json!({"qwen":{"speaker_diarization_enabled":true}})).is_ok());
         assert!(validate(&schema("configure"),&json!({"qwen":{"base_url":"https://example.com/v1"}})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"region":"cn-beijing"}})).is_err());
@@ -251,6 +247,5 @@ mod tests {
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["xx"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en","ja","ko","fr"]})).is_err());
-        assert!(validate(&schema("wait"),&json!({"id":"a","timeout_seconds":31})).is_err());
     }
 }
