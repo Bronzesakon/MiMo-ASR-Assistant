@@ -171,7 +171,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -954,7 +954,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1903,50 +1903,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
-name = "tinggao"
-version = "1.1.4"
-dependencies = [
- "tinggao-core",
- "tinggao-ui",
- "tokio",
- "winresource",
-]
-
-[[package]]
-name = "tinggao-core"
-version = "1.1.4"
-dependencies = [
- "base64 0.22.1",
- "dirs",
- "futures",
- "hound",
- "log",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "tinggao-ui"
-version = "1.1.4"
-dependencies = [
- "eframe",
- "tinggao-core",
- "pulldown-cmark",
- "rfd",
- "serde",
- "serde_json",
- "tokio",
- "tray-icon",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2004,7 +1960,7 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -2882,7 +2838,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3229,7 +3185,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3323,7 +3279,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3378,6 +3334,50 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tinggao"
+version = "1.1.4"
+dependencies = [
+ "tinggao-core",
+ "tinggao-ui",
+ "tokio",
+ "winresource",
+]
+
+[[package]]
+name = "tinggao-core"
+version = "1.1.4"
+dependencies = [
+ "base64 0.22.1",
+ "dirs",
+ "futures",
+ "hound",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "tinggao-ui"
+version = "1.1.4"
+dependencies = [
+ "eframe",
+ "pulldown-cmark",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tinggao-core",
+ "tokio",
+ "tray-icon",
+ "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -3592,7 +3592,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3988,7 +3988,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
