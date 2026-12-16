@@ -100,7 +100,7 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
         crate::state::TaskEventPayload::Failed(
             crate::state::TaskFailurePayload::Transcription(
                 crate::state::TranscriptionErrorPayload {
-                    error: "服务端原始错误不得写入任务记录".into(),
+                    error: "HTTP 错误: 400: Flash 参数或音频无效 [code=InvalidParameter; message=bad audio]".into(),
                     retryable: true,
                     checkpoint_valid: false,
                 },
@@ -111,7 +111,7 @@ fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
     let mut failed = TaskRecord::admitted("b".into(), TaskSource::Manual, "b.wav".into(), "C:/b.wav".into(), 0, 0.0, None, None);
     failed.finish(failed_mail);
     assert_eq!(failed.current_status(), TaskStatus::Failed);
-    assert_eq!(failed.error.as_deref(), Some("转写失败（临时故障）"));
+    assert_eq!(failed.error.as_deref(), Some("HTTP 错误: 400: Flash 参数或音频无效 [code=InvalidParameter; message=bad audio]"));
 
     let mut paused_mail = Mail { run: "paused".into(), ..Default::default() };
     let paused = crate::state::TaskEvent::new(

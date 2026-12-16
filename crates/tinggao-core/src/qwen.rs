@@ -143,10 +143,10 @@ impl Session {
         let body = self.options.request(&slice.data_url);
         let transcript = match retry(cancel, limiter, || self.send(&body)).await {
             Ok(transcript) => transcript,
-            Err(ApiError::HttpStatus { status: 400, .. }) if !self.options.language_hints.is_empty() => {
+            Err(error @ ApiError::HttpStatus { status: 400, .. }) if !self.options.language_hints.is_empty() => {
                 // 语种提示是可选加速参数；若服务商对该分片的提示组合返回 400，
                 // 去掉提示按自动识别重试一次，避免单个分片拖垮整份音频。
-                crate::warn!("Flash 分片 {} 带语种提示被拒绝，改为自动识别重试", slice.index);
+                crate::warn!("Flash 分片 {} 带语种提示被拒绝，改为自动识别重试：{}", slice.index, error);
                 let mut fallback = self.options.clone();
                 fallback.language_hints.clear();
                 let body = fallback.request(&slice.data_url);
@@ -170,7 +170,7 @@ impl Session {
         let request = api::http_client().post(ep.url().clone()).bearer_auth(self.key.expose())
             .header("X-DashScope-SSE", "enable").json(body);
         let response = request.send().await.map_err(|_|ApiError::Http("Flash 连接失败，请检查网络".into()))?;
-        response::read(response, self.options.speaker_diarization_enabled).await
+        response::read(response, self.options.speaker_diarization_enabled, self.key.expose()).await
     }
 }
 

@@ -11,8 +11,8 @@ const BACKOFF_BASE_SECS: u64 = 2;
 const BACKOFF_JITTER_MAX_MS: u64 = 500;
 /// Retry-After 上限（秒）：防止恶意/异常服务端让客户端停等过久
 const RETRY_AFTER_CAP_SECS: u64 = 60;
-/// HTTP 错误正文读取上限；正文只用于完成有限响应读取，不进入错误信息。
-const HTTP_STATUS_BODY_LIMIT: usize = 500;
+/// HTTP 错误正文读取上限；用于提取脱敏后的服务商错误码、消息与请求 ID。
+const HTTP_STATUS_BODY_LIMIT: usize = 4096;
 
 /// 全局共享 HTTP 客户端（连接池复用，减少并发场景下 TCP 握手开销）。
 /// S-02：禁用自动重定向，防止初始校验后的 URL 被 302 到受限地址；
@@ -120,18 +120,20 @@ impl Default for ApiConfig {
     }
 }
 
-// B-07：thiserror 统一错误体系，HTTP 错误只保留状态码与静态安全说明，
-// 不保留服务商响应正文，避免错误回显 Authorization 中的 API Key。
+// B-07：thiserror 统一错误体系。HTTP 错误保留状态码与静态说明，
+// 并附带脱敏、限长的服务商错误详情（code/message/request_id）供日志与任务状态诊断；
+// 详情提取时替换 API Key，绝不记录请求头或原始 URL。
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("配置错误: {0}")]
     Config(String),
     #[error("HTTP 错误: {0}")]
     Http(String),
-    #[error("HTTP 错误: {status}: {safe_message}")]
+    #[error("HTTP 错误: {status}: {safe_message}{detail}")]
     HttpStatus {
         status: u16,
         safe_message: &'static str,
+        detail: String,
         retry_after: Option<u64>,
     },
     // 注：原 Parse 变体随 Critical 修复删除——SSE 解析坏行仅记日志不报错，
@@ -198,9 +200,72 @@ fn send_error(e: reqwest::Error) -> ApiError {
     }
 }
 
+/// 清洗服务商错误文本：压缩为单行、脱敏密钥、限制字符数，防止日志/UI 膨胀或回显凭据。
+pub(crate) fn sanitize_error_text(raw: &str, max_chars: usize, secret: Option<&str>) -> String {
+    let mut text = raw.to_owned();
+    if let Some(secret) = secret.filter(|value| !value.is_empty()) {
+        text = text.replace(secret, "***");
+    }
+    let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let total = collapsed.chars().count();
+    let mut limited: String = collapsed.chars().take(max_chars).collect();
+    if total > max_chars { limited.push('…'); }
+    limited
+}
+
+fn error_field<'a>(json: &'a serde_json::Value, nested: Option<&'a serde_json::Value>, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(value) = json.get(*key).and_then(serde_json::Value::as_str) {
+            return Some(value);
+        }
+        if let Some(value) = nested.and_then(|node| node.get(*key)).and_then(serde_json::Value::as_str) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// 从 OpenAI/DashScope 风格错误 JSON 中提取 code/message/request_id（支持顶层与 error 子对象）。
+pub(crate) fn provider_error_fields(json: &serde_json::Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+    let nested = json.get("error").filter(|value| value.is_object());
+    let code = error_field(json, nested, &["code"]).or_else(|| nested.and_then(|node| node.get("type")).and_then(serde_json::Value::as_str));
+    let message = error_field(json, nested, &["message", "msg"]);
+    let request_id = error_field(json, nested, &["request_id", "requestId", "trace_id"]);
+    (code, message, request_id)
+}
+
+/// 构造脱敏后的错误详情后缀，形如 ` [code=...; message=...; request_id=...]`；无信息时为空串。
+pub(crate) fn provider_error_detail(
+    json: Option<&serde_json::Value>,
+    raw_text: Option<&str>,
+    secret: Option<&str>,
+) -> String {
+    let (code, message, request_id) = match json {
+        Some(value) => provider_error_fields(value),
+        None => (None, raw_text, None),
+    };
+    let mut parts = Vec::new();
+    if let Some(code) = code.map(|s| sanitize_error_text(s, 120, secret)).filter(|s| !s.is_empty()) {
+        parts.push(format!("code={code}"));
+    }
+    if let Some(message) = message.map(|s| sanitize_error_text(s, 300, secret)).filter(|s| !s.is_empty()) {
+        parts.push(format!("message={message}"));
+    }
+    if let Some(request_id) = request_id.map(|s| sanitize_error_text(s, 120, secret)).filter(|s| !s.is_empty()) {
+        parts.push(format!("request_id={request_id}"));
+    }
+    if parts.is_empty() {
+        if let Some(text) = raw_text.map(|s| sanitize_error_text(s, 300, secret)).filter(|s| !s.is_empty()) {
+            if json.is_some() { parts.push(format!("message={text}")); }
+        }
+    }
+    if parts.is_empty() { String::new() } else { format!(" [{}]", parts.join("; ")) }
+}
+
 /// 非成功响应统一构造结构化 HttpStatus 错误：
-/// 429 时读取 Retry-After（秒数）供退避使用；错误正文不进入错误对象。
-async fn status_error(response: reqwest::Response) -> ApiError {
+/// 429 时读取 Retry-After（秒数）供退避使用；有限读取错误正文并提取脱敏后的 code/message/request_id。
+async fn status_error(response: reqwest::Response, secret: Option<&str>) -> ApiError {
     let status = response.status();
     let retry_after = if status.as_u16() == 429 {
         response
@@ -212,11 +277,13 @@ async fn status_error(response: reqwest::Response) -> ApiError {
     } else {
         None
     };
-    // 只有限读取并丢弃错误正文，维持连接回收行为；绝不将正文放入错误对象。
-    let _ = crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await;
+    let body = crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await.ok();
+    let json = body.as_deref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let detail = provider_error_detail(json.as_ref(), body.as_deref(), secret);
     ApiError::HttpStatus {
         status: status.as_u16(),
         safe_message: "服务商返回错误",
+        detail,
         retry_after,
     }
 }
@@ -324,7 +391,7 @@ pub async fn stream_transcription(
     }
 
     if !response.status().is_success() {
-        return Err(status_error(response).await);
+        return Err(status_error(response, Some(config.api_key.expose())).await);
     }
 
     // CountingEmitter 记录是否已发射过任何 chunk：中途失败时若已有部分输出，
@@ -435,9 +502,10 @@ fn chat_body(req: &ChatRequest<'_>) -> Result<serde_json::Value, ApiError> {
 // 在进入重试日志、命令错误和事件之前丢弃可能包含原文、地址或密钥的外部错误。
 fn bailian_error(err: ApiError) -> ApiError {
     match err {
-        ApiError::HttpStatus { status, retry_after, .. } => ApiError::HttpStatus {
+        ApiError::HttpStatus { status, retry_after, detail, .. } => ApiError::HttpStatus {
             status,
             retry_after,
+            detail,
             safe_message: match status {
                 401 | 403 => "请检查百炼密钥及模型权限",
                 429 => "百炼限流或额度不足",
@@ -480,7 +548,7 @@ async fn stream_chat(req: &ChatRequest<'_>) -> Result<(), ApiError> {
     }
 
     if !response.status().is_success() {
-        return Err(status_error(response).await);
+        return Err(status_error(response, Some(config.api_key.expose())).await);
     }
 
     // 与 stream_transcription 同款计数：中途失败且已有输出 → 不可重试的 PartialStream
@@ -1228,6 +1296,7 @@ mod tests {
         let err = bailian_error(ApiError::HttpStatus {
             status: 429,
             safe_message: "sentinel-key 正文",
+            detail: String::new(),
             retry_after: Some(3),
         });
         assert!(err.is_retryable());
@@ -1653,12 +1722,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_error_discards_provider_body() {
-        let sentinel = "sk-provider-echo-must-not-escape";
+    async fn status_error_keeps_sanitized_provider_detail_and_redacts_secret() {
+        let secret = "sk-provider-echo-must-not-escape";
+        let json_body = r#"{"code":"InvalidParameter","message":"bad audio format","request_id":"req-42"}"#;
         let body = format!(
-            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            sentinel.len(),
-            sentinel
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            json_body.len(),
+            json_body
         );
         let addr = mock_http_server(body).await;
         let response = http_client()
@@ -1666,9 +1736,28 @@ mod tests {
             .send()
             .await
             .expect("请求应返回 HTTP 响应");
-        let error = status_error(response).await;
-        assert_eq!(error.to_string(), "HTTP 错误: 401: 服务商返回错误");
-        assert!(!format!("{error:?}").contains(sentinel));
+        let error = status_error(response, Some(secret)).await;
+        let text = error.to_string();
+        assert!(text.contains("HTTP 错误: 400: 服务商返回错误"));
+        assert!(text.contains("code=InvalidParameter"));
+        assert!(text.contains("message=bad audio format"));
+        assert!(text.contains("request_id=req-42"));
+        assert!(!format!("{error:?}").contains(secret));
+
+        let echo_body = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            secret.len(),
+            secret
+        );
+        let addr = mock_http_server(echo_body).await;
+        let response = http_client()
+            .get(format!("http://{addr}/echo"))
+            .send()
+            .await
+            .expect("请求应返回 HTTP 响应");
+        let error = status_error(response, Some(secret)).await;
+        assert!(!error.to_string().contains(secret));
+        assert!(!format!("{error:?}").contains(secret));
     }
 
     #[tokio::test]
@@ -1709,6 +1798,7 @@ mod tests {
         ApiError::HttpStatus {
             status,
             safe_message: "服务商返回错误",
+            detail: String::new(),
             retry_after,
         }
     }

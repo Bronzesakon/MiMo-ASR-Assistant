@@ -63,15 +63,15 @@ struct Output {
 fn invalid() -> ApiError { ApiError::Config("Flash 响应结构无效".into()) }
 fn interrupted() -> ApiError { ApiError::Http("Flash 响应不完整".into()) }
 
-fn failure(status:u16, code:&str, retry_after:Option<u64>) -> ApiError {
+fn failure(status:u16, code:&str, retry_after:Option<u64>, detail:String) -> ApiError {
     let code = code.to_ascii_lowercase();
     if ["quotaexhausted", "insufficientquota", "insufficient_quota", "quota.exhausted", "allocationquota", "arrearage", "balance", "overdue", "freequota", "outofquota", "quotaexceeded"]
         .iter().any(|s|code.contains(*s)) {
-        return ApiError::Config("Flash 额度不足或账户欠费，请检查额度及账单".into());
+        return ApiError::Config(format!("Flash 额度不足或账户欠费，请检查额度及账单{detail}"));
     }
     if ["datainspection", "contentinspection", "inappropriate", "riskcontrol", "sensitivecontent"]
         .iter().any(|s|code.contains(*s)) {
-        return ApiError::HttpStatus {status:400,safe_message:"Flash 音频内容未通过服务商审核，请更换音频或分片",retry_after:None};
+        return ApiError::HttpStatus {status:400,safe_message:"Flash 音频内容未通过服务商审核，请更换音频或分片",detail,retry_after:None};
     }
     // 部分网关会用非 200 状态携带可判定错误码；已知限流/服务异常仍按可重试分类，
     // 其余保留原始 HTTP 状态，消息始终使用静态安全文案且不回显服务商正文。
@@ -93,13 +93,13 @@ fn failure(status:u16, code:&str, retry_after:Option<u64>) -> ApiError {
         500..=599 => "Flash 服务异常，请稍后重试",
         _ => "Flash 请求失败，请检查地址和配置",
     };
-    ApiError::HttpStatus {status,safe_message:message,retry_after}
+    ApiError::HttpStatus {status,safe_message:message,detail,retry_after}
 }
 
 impl Transcript {
     fn frame(&mut self, bytes:&[u8]) -> Result<(),ApiError> {
         let frame:Frame = serde_json::from_slice(bytes).map_err(|e|if e.is_eof(){interrupted()}else{invalid()})?;
-        if let Some(code) = frame.code.filter(|s|!s.is_empty() && s!="Success") { return Err(failure(200,&code,None)); }
+        if let Some(code) = frame.code.filter(|s|!s.is_empty() && s!="Success") { return Err(failure(200,&code,None,String::new())); }
         if let Some(usage) = frame.usage {
             if !(0.0..=301.0).contains(&usage.duration) { return Err(invalid()); }
             self.usage = Some(usage);
@@ -178,14 +178,17 @@ impl Stream {
     }
 }
 
-pub(super) async fn read(mut response:reqwest::Response,diarize:bool) -> Result<Transcript,ApiError> {
+pub(super) async fn read(mut response:reqwest::Response,diarize:bool,secret:&str) -> Result<Transcript,ApiError> {
     use reqwest::header::{CONTENT_TYPE,RETRY_AFTER};
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let retry_after=response.headers().get(RETRY_AFTER).and_then(|v|v.to_str().ok()?.trim().parse().ok());
-        let error = crate::endpoint::read_body_limited(response,64*1024).await.ok().and_then(|s|serde_json::from_str::<Value>(&s).ok());
-        let code = error.as_ref().and_then(|v|v["code"].as_str()).unwrap_or_default();
-        return Err(failure(status,code,retry_after));
+        let body = crate::endpoint::read_body_limited(response,64*1024).await.ok();
+        let error = body.as_deref().and_then(|s|serde_json::from_str::<Value>(s).ok());
+        let (code, _, _) = error.as_ref().map(crate::api::provider_error_fields).unwrap_or((None, None, None));
+        let code = code.unwrap_or_default();
+        let detail = crate::api::provider_error_detail(error.as_ref(), body.as_deref(), Some(secret));
+        return Err(failure(status,code,retry_after,detail));
     }
     let sse = response.headers().get(CONTENT_TYPE).and_then(|v|v.to_str().ok()).is_some_and(|s|s.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/event-stream"));
     let mut stream = Stream::default();
@@ -335,17 +338,22 @@ mod tests {
     #[test]
     fn permanent_errors_never_leak_or_retry() {
         for status in [400,401,403] {
-            let e=failure(status,"secret",None);
+            let e=failure(status,"secret",None,String::new());
             assert!(!e.is_retryable());
             assert!(!e.to_string().contains("secret"));
         }
-        assert!(!failure(429,"AllocationQuota.FreeTierOnly",None).is_retryable());
-        assert!(failure(429,"Throttling",Some(5)).is_retryable());
-        assert!(failure(503,"",None).is_retryable());
-        let content = failure(400,"DataInspectionFailed",None);
+        assert!(!failure(429,"AllocationQuota.FreeTierOnly",None,String::new()).is_retryable());
+        assert!(failure(429,"Throttling",Some(5),String::new()).is_retryable());
+        assert!(failure(503,"",None,String::new()).is_retryable());
+        let content = failure(400,"DataInspectionFailed",None,String::new());
         assert!(!content.is_retryable());
         assert!(content.to_string().contains("审核"));
-        assert!(failure(400,"Throttling",Some(5)).is_retryable());
-        assert!(failure(400,"InternalError",None).is_retryable());
+        assert!(failure(400,"Throttling",Some(5),String::new()).is_retryable());
+        assert!(failure(400,"InternalError",None,String::new()).is_retryable());
+        let detailed = failure(400,"InvalidParameter",None," [code=InvalidParameter; message=bad audio]".into());
+        let text = detailed.to_string();
+        assert!(text.contains("HTTP 错误: 400"));
+        assert!(text.contains("code=InvalidParameter"));
+        assert!(text.contains("message=bad audio"));
     }
 }

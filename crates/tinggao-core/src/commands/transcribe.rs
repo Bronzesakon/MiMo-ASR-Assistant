@@ -388,7 +388,7 @@ pub async fn resume_transcription(
             Ok(d) => d,
             Err(e) => {
                 let err_msg = format!("切片编码失败: {}", e);
-                crate::error!("[{}] 片段 {} 编码失败: {}", file_id, index, e);
+                crate::error!("[{}] 片段 {} 编码失败: {}", file_name, index, e);
                 finish_task(registry, &file_id, generation, true).await;
                 envelope.emit(
                     "transcription-error",
@@ -430,7 +430,7 @@ pub async fn resume_transcription(
                 return Ok(generation);
             }
             Err(e) => {
-                crate::error!("[{}] 片段 {} 最终失败: {}", file_id, index, e);
+                crate::error!("[{}] 片段 {} 最终失败: {}", file_name, index, e);
                 finish_task(registry, &file_id, generation, true).await;
                 envelope.emit(
                     "transcription-error",
@@ -717,7 +717,7 @@ pub async fn process_and_transcribe(
                 break;
             }
             Err(e) => {
-                crate::error!("[{}] 片段 {} 最终失败: {}", file_id, index, e);
+                crate::error!("[{}] 片段 {} 最终失败: {}", file_name, index, e);
                 token.cancel();
                 rx.take();
                 let producer_result = blocking_task.await;

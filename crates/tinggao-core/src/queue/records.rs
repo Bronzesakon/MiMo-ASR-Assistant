@@ -209,14 +209,19 @@ impl TaskRecord {
             Some(TerminalEvent::Paused(_)) => self.fail(false),
             Some(TerminalEvent::Failed(Some(crate::state::TaskFailurePayload::Transcription(error)))) => {
                 self.fail(false);
-                let detail = if error.checkpoint_valid {
-                    "断点有效"
-                } else if error.retryable {
-                    "临时故障"
+                let detail = crate::api::sanitize_error_text(&error.error, 500, None);
+                if detail.is_empty() {
+                    let fallback = if error.checkpoint_valid {
+                        "断点有效"
+                    } else if error.retryable {
+                        "临时故障"
+                    } else {
+                        "请重新转写"
+                    };
+                    self.error = Some(format!("转写失败（{fallback}）"));
                 } else {
-                    "请重新转写"
-                };
-                self.error = Some(format!("转写失败（{detail}）"));
+                    self.error = Some(detail);
+                }
             }
             Some(TerminalEvent::Failed(Some(crate::state::TaskFailurePayload::Polish(error)))) => {
                 self.fail(true);

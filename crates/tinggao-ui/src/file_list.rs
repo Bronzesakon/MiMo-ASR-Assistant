@@ -313,11 +313,11 @@ fn draw_card(ui: &mut egui::Ui, file: &TaskSummary, is_selected: bool, p: &Palet
     let error = file.error.as_deref().filter(|s| !s.is_empty());
     let error_galley = error.map(|text| {
         let mut job = LayoutJob::simple(text.to_owned(), FontId::proportional(10.0), p.danger, inner_width);
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = 3;
         job.wrap.break_anywhere = true;
         ui.painter().layout_job(job)
     });
-    let error_height = error_galley.as_ref().map(|g| g.size().y.min(27.0)).unwrap_or(0.0);
+    let error_height = error_galley.as_ref().map(|g| g.size().y.min(40.0)).unwrap_or(0.0);
     let show_progress = matches!(status, TaskStatus::Transcribing | TaskStatus::Pausing | TaskStatus::Paused);
     let progress_extra = if show_progress { 10.0 } else { 0.0 };
     let height = 12.0
@@ -463,6 +463,9 @@ fn draw_card(ui: &mut egui::Ui, file: &TaskSummary, is_selected: bool, p: &Palet
         painter
             .with_clip_rect(clip)
             .galley(Pos2::new(inner.left(), y), galley, p.danger);
+        if let Some(text) = error {
+            ui.interact(clip, card_resp.id.with("error-detail"), Sense::hover()).on_hover_text(text);
+        }
         y += error_height;
     }
 
