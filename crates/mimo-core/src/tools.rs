@@ -19,7 +19,7 @@ pub fn list() -> Value {
         "context":{"type":"array","maxItems":5,"items":{"type":"object","required":["user"],"additionalProperties":false,"properties":{"user":string,"assistant":{"type":"string"}}}}
     }});
     Value::Array(vec![
-        tool("capabilities","发现模型、限制、当前队列和并发",json!({}),&[]),
+        tool("capabilities","发现模型、限制、当前队列和并发。current 为当前生效配置，providers/qwen/mimo 为静态能力目录",json!({}),&[]),
         tool("settings","读取当前业务设置（密钥仅返回掩码）",json!({}),&[]),
         tool("configure","单次修改一个设置。qwen 接受局部参数，多字段在本机确认。切换服务商即选择其固定转写模型。",json!({"provider":{"enum":["mimo","qwen"]},"mimo_provider":{"enum":["mimo-api","mimo-token-plan"]},"qwen":options,"rpm":{"type":"integer","minimum":1,"maximum":90},"concurrency":{"type":"integer","minimum":1,"maximum":8},"slice_seconds":{"enum":crate::constants::SLICE_SECONDS_OPTIONS},"polish":{"type":"object","properties":{"provider":string,"model":string},"required":["provider","model"],"additionalProperties":false}}),&[]),
         tool("set_key","在应用内请求用户填写指定服务商的密钥。禁止在对话或参数中提供密钥。",json!({"provider":{"enum":["qwen","mimo-api","mimo-token-plan"]}}),&["provider"]),
@@ -123,6 +123,14 @@ async fn settings(h:&std::sync::Arc<AppState>)->Result<Value,String>{
     Ok(v)
 }
 
+fn current_selection(settings:&Value)->Value{
+    json!({
+        "provider":settings["provider"],
+        "model":settings["model"],
+        "polish":settings["polish"],
+    })
+}
+
 async fn configure(h:&std::sync::Arc<AppState>,args:Value)->Result<Value,String>{
     if args.as_object().map(|o|o.len())!=Some(1){return Err("一次只能修改一个设置".into());}
     let repo=&h.config;
@@ -198,8 +206,9 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
     validate(&spec["inputSchema"],&args)?;
     match name {
         "capabilities"=>{
+            let current=current_selection(&settings(h).await?);
             let models:Vec<_>=provider::get_providers().iter().map(|p|json!({"id":p.id,"asr":p.asr_models,"polish":p.chat_models})).collect();
-            Ok(json!({"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch_value(h,Command::Queue).await?}))
+            Ok(json!({"current":current,"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch_value(h,Command::Queue).await?}))
         }
         "settings"=>settings(h).await,
         "configure"=>configure(h,args).await,
@@ -247,5 +256,18 @@ mod tests {
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["xx"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en","ja","ko","fr"]})).is_err());
+    }
+
+    #[test]
+    fn capabilities_current_reflects_selected_settings() {
+        let qwen = json!({"provider":"qwen","model":FLASH,"polish":{"provider":"bailian","model":"qwen3.8-flash"},"slice_seconds":10});
+        assert_eq!(current_selection(&qwen), json!({
+            "provider":"qwen","model":"qwen-audio-3.1-asr-flash",
+            "polish":{"provider":"bailian","model":"qwen3.8-flash"}
+        }));
+        let mimo = json!({"provider":"mimo","model":"mimo-v2.5-asr","polish":{"provider":"bailian","model":"qwen3.8-flash"}});
+        let current = current_selection(&mimo);
+        assert_eq!(current["provider"], "mimo");
+        assert_eq!(current["model"], "mimo-v2.5-asr");
     }
 }
