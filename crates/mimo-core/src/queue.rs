@@ -327,10 +327,8 @@ impl Queue {
                 }
                 parameters(app, true, None, "auto", &[]).await?;
                 let document = app.prompts.load().await?;
-                let prompt_id = prompt_id.unwrap_or(document.selected_prompt_id);
-                let document = app.prompts.select(&prompt_id).await?;
-                let prompt = document.prompts.into_iter().find(|prompt| prompt.id == prompt_id).ok_or("提示词不存在")?;
-                self.enqueue(index, false, Some(prompt.content))?;
+                let content = polish_prompt_content(&document, prompt_id)?;
+                self.enqueue(index, false, Some(content))?;
                 self.pump(app).await;
                 Ok(Receipt::Task(self.files[index].summary()))
             }
@@ -342,6 +340,11 @@ fn required_text(value: Option<&str>) -> Result<&str, String> {
     value.filter(|text| !text.trim().is_empty()).ok_or_else(|| "参数无效".into())
 }
 fn path_key(path: &str) -> String { path.replace('\\', "/").to_lowercase() }
+fn polish_prompt_content(document: &commands::prompts::PromptDocument, prompt_id: Option<String>) -> Result<String, String> {
+    let prompt_id = prompt_id.unwrap_or_else(|| document.selected_prompt_id.clone());
+    document.prompts.iter().find(|prompt| prompt.id == prompt_id)
+        .map(|prompt| prompt.content.clone()).ok_or_else(|| "提示词不存在".into())
+}
 
 async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, language: &str, language_hints: &[String]) -> Result<ApiParams, String> {
     let runtime = app.config.runtime_settings();

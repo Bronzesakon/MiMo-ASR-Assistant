@@ -185,3 +185,20 @@ fn restart_discards_unknown_credentials_and_keeps_chunk_local_speakers() {
         SpeakerRef { index: Some(2), speaker_id: 0 },
     ]);
 }
+
+#[test]
+fn explicit_polish_prompt_is_one_off() {
+    use crate::commands::prompts::{PromptDocument, PromptEntry};
+    let document = PromptDocument {
+        schema_version: 2,
+        selected_prompt_id: "selected".into(),
+        prompts: vec![
+            PromptEntry { id: "selected".into(), title: "已选".into(), content: "当前选中正文".into(), is_default: false },
+            PromptEntry { id: "other".into(), title: "其他".into(), content: "单次正文".into(), is_default: false },
+        ],
+    };
+    assert_eq!(polish_prompt_content(&document, None).unwrap(), "当前选中正文");
+    assert_eq!(polish_prompt_content(&document, Some("other".into())).unwrap(), "单次正文");
+    assert!(polish_prompt_content(&document, Some("missing".into())).is_err());
+    assert_eq!(document.selected_prompt_id, "selected");
+}
