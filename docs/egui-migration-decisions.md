@@ -9,10 +9,10 @@
 
 - **优先级**：安全与高性能优先，其次是功能健壮性。
 - **存储**：用户数据根目录保持 `%APPDATA%\com.mimo.asr.assistant`。新版使用 `settings.v2.dpapi`（整份设置文档使用 Windows DPAPI 加密）、`history.v2.dpapi`（DPAPI 加密）和 `prompts.v2.json`（原子写入）。新版不读取、解密或迁移旧 `config.json`（含 `ENC:` Key）、`business.v1.dpapi`、`history.v1.dpapi` 或 `prompts.json`；旧文件保留，不删除。
-- **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是外部边界，工具在适配层映射到 Core 类型；2026-12-16 按用户要求移除 `wait` 工具，`task` 增加 `status` 动作返回轻量 `TaskSummary`（不含正文和分片），终态后用 `records`/`export` 取详情。2026-12-16 按用户要求移除 MCP 工作区/默认输出目录配置与 SSE 配置字段：`submit` 每次必填 `paths` 与 `output_dir`，`export` 可覆写输出目录；按用户要求移除应用侧路径/链接/媒体头安全校验（由 agent 权限管理负责），保留输入存在性检查、输出目录创建与重名自动改名。详细工具契约见 [MCP 使用说明](mcp.md)。
-- **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。2026-12-16 Windows CI run #45 的单元测试与构建已通过；50,000 字符长文本的运行时帧间隔、写入次数与延迟未做性能压测，仍待补充实测。
-- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-16 run #45 已生成并上传 artifact `tinggao-setup-rewrite-egui`（zip 4,270,078 字节，内含 `mimo-asr-assistant-setup.exe` 4,283,019 字节；未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
-- 截至 2026-12-16，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。2026-12-16 Windows MSVC CI run #45 已通过 check/test/Clippy/Release、RustSec 与 NSIS 安装器验收（Core 223/223、UI 17/17）。
+- **类型与外部接口**：Core/UI 内部使用强类型请求、状态和结果；MCP JSON-RPC 是外部边界，工具在适配层映射到 Core 类型；2026-12-16 按用户要求移除 `wait` 工具，`task` 增加 `status` 动作返回轻量 `TaskSummary`（不含正文和分片），终态后用 `records`/`export` 取详情；`capabilities.current` 返回当前生效的 `provider`/`model`/`polish`，`providers`/`qwen`/`mimo` 保持静态能力目录。2026-12-16 按用户要求移除 MCP 工作区/默认输出目录配置与 SSE 配置字段：`submit` 每次必填 `paths` 与 `output_dir`，`export` 可覆写输出目录；按用户要求移除应用侧路径/链接/媒体头安全校验（由 agent 权限管理负责），保留输入存在性检查、输出目录创建与重名自动改名。详细工具契约见 [MCP 使用说明](mcp.md)。
+- **流式 history**：为优先性能，保留稀疏持久化边界，不新增周期性 checkpoint。导入/关键操作、首次 `processing` → `transcribing` 转换及任务终态触发落盘；普通流式 delta 只累积在内存，不应触发全量 DPAPI 写盘；终态要求立即保存。2026-12-16 Windows CI run #46 的单元测试与构建已通过；50,000 字符长文本的运行时帧间隔、写入次数与延迟未做性能压测，仍待补充实测。
+- **发布与验收**：Windows x64 `setup.exe` 由 CI 生成；2026-12-16 run #46 已生成并上传 artifact `tinggao-setup-rewrite-egui`（zip 4,261,795 字节，内含 `mimo-asr-assistant-setup.exe` 4,274,746 字节；未发布正式 Release）。G2 尚未通过，需用户独立完成并确认真实密钥的导入、转写、规整和导出流程。
+- 截至 2026-12-16，源码已采用 v2 设置/历史/提示词存储；Core/UI 队列、记录、设置、提示词与内部任务事件使用强类型，MCP JSON-RPC 保持在外部适配边界。普通流式 delta 不标记 history dirty；关键操作和终态触发保存，不新增周期性 checkpoint。2026-12-16 Windows MSVC CI run #46 已通过 check/test/Clippy/Release、RustSec 与 NSIS 安装器验收（Core 224/224、UI 17/17）。
 
 ## 听稿 UI 设计规范与实现状态（2026-12-15 重建）
 
@@ -35,13 +35,13 @@
 
 ### 验证边界
 
-2026-12-16 本机 Windows GNU 锁定依赖验证：Core 223/223、UI 17/17、`cargo check --workspace --all-targets` 与严格 Clippy `-D warnings` 通过。提交 `e60c12a` 的 Windows MSVC CI run #45 通过自动测试、严格 Clippy、Release 构建、RustSec 审计与 NSIS 安装器验收并产出 `setup.exe` artifact；本机用 PrintWindow/UI Automation 核对主窗口、底部设置按钮、平铺设置页、关闭返回与主题切换，并像素核对暗色/亮色标题栏与背景一致（`#202020` / `#F3F3F3`）；静默安装 run #44 CI 包后复测设置页通过，确认全局“语种提示”字段已移除，点击“转写”弹出按文件“指定语种提示”弹窗（自动识别/最多 4 个语种/开始转写/取消），MCP 设置区不再出现工作区目录、默认输出目录与 SSE 选项；静默安装 run #45 包并用已安装程序 `--mcp` 实测：`tools/list` 共 13 个工具且不含 `wait`，`task` 支持 `status`，状态摘要不含正文/分片，`records` 返回完整正文。窗口拉伸/最大化、多显示器 DPI、拖放、真实导入→转写→规整→导出 GUI 流程、长文本帧时间、空闲工作集和 G2 真实密钥流程仍未验证，G2 尚未通过。详细状态见[验证范围](verification.md)。本设计规范不等价于验收通过。
+2026-12-16 本机 Windows GNU 锁定依赖验证：Core 224/224、UI 17/17、`cargo check --workspace --all-targets` 与严格 Clippy `-D warnings` 通过。提交 `e832bb4` 的 Windows MSVC CI run #46 通过自动测试、严格 Clippy、Release 构建、RustSec 审计与 NSIS 安装器验收并产出 `setup.exe` artifact；本机用 PrintWindow/UI Automation 核对主窗口、底部设置按钮、平铺设置页、关闭返回与主题切换，并像素核对暗色/亮色标题栏与背景一致（`#202020` / `#F3F3F3`）；静默安装 run #44 CI 包后复测设置页通过，确认全局“语种提示”字段已移除，点击“转写”弹出按文件“指定语种提示”弹窗（自动识别/最多 4 个语种/开始转写/取消），MCP 设置区不再出现工作区目录、默认输出目录与 SSE 选项；静默安装 run #45 包并用已安装程序 `--mcp` 实测：`tools/list` 共 13 个工具且不含 `wait`，`task` 支持 `status`，状态摘要不含正文/分片，`records` 返回完整正文；静默安装 run #46 包并用已安装程序 `--mcp` 实测 `capabilities.current` 的 `provider`/`model`/`polish` 与 `settings` 一致（qwen / qwen-audio-3.1-asr-flash / bailian qwen3.8-flash），静态 `providers`/`qwen`/`mimo` 保留。窗口拉伸/最大化、多显示器 DPI、拖放、真实导入→转写→规整→导出 GUI 流程、长文本帧时间、空闲工作集和 G2 真实密钥流程仍未验证，G2 尚未通过。详细状态见[验证范围](verification.md)。本设计规范不等价于验收通过。
 
 ## G0 迁移盘点与设计决策（历史记录）
 
 > 以下清单以迁移前本地 main `608b766` 加未提交的 Qwen/MCP 工作区为基准；命令清单、框架符号和行号只用于追溯旧代码，不描述当前文件结构。
 >
-> **已撤销的旧发布说明**：旧版 README 对 1.1.4 的“Releases 直接下载原始 EXE、不是 ZIP”描述及其 Release/tag 操作流程不再是本分支发布指引。本分支由 CI 生成 NSIS `setup.exe`；2026-12-16 run #45 已产出 artifact（未发布正式 Release）。现行目标与状态以上方“已批准的新架构”为准。
+> **已撤销的旧发布说明**：旧版 README 对 1.1.4 的“Releases 直接下载原始 EXE、不是 ZIP”描述及其 Release/tag 操作流程不再是本分支发布指引。本分支由 CI 生成 NSIS `setup.exe`；2026-12-16 run #46 已产出 artifact（未发布正式 Release）。现行目标与状态以上方“已批准的新架构”为准。
 >
 > 本节其余内容是迁移过程的分析与当时授权记录，不构成当前推送、合并或发布授权。
 
@@ -74,7 +74,7 @@ C（1）：commands/fs.rs 103 export_file 使用 dialog:115。两个 open_*_dir 
 2. 次高：commands/transcribe.rs / state.rs 的暂停交接、runId、generation、sequence、片内说话人及结果先于完成事件，必须保持顺序。
 3. 第三：ffmpeg_exe.rs / 打包。迁移资源根时保留安装态路径、SHA-256、图标、manifest 与 Windows 门禁，不能仅删 tauri_build。
 - 选 Tokio 有界 mpsc 单消费者串行处理业务命令，oneshot 回执；AppState 由 Arc 共享，沿用现有锁和事务。业务不等待 UI，合并进度通知，终态与正文可从 core 快照恢复。UI 线程 drain 并请求重绘；不用可能 lag 丢消息的 broadcast 承载唯一结果。
-- **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前已由 2026-12-16 run #45 产出 artifact 且未发布，目标与状态见上方已批准架构。
+- **历史出包决定**：当时选择独立 NSIS `setup.exe`，计划由 CI 打包原生 EXE 与资源并在隔离目录静默安装验收；当前已由 2026-12-16 run #46 产出 artifact 且未发布，目标与状态见上方已批准架构。
 - **已撤销的旧数据兼容建议**：迁移初期曾建议沿用旧 DPAPI 历史和旧配置迁移。新架构已明确不读取或迁移 `config.json` / `ENC:`、`business.v1.dpapi`、`history.v1.dpapi`、`prompts.json`；旧文件保留不删除。MCP 功能仍保留；2026-12-16 按用户要求移除 `wait` 并新增 `task status` 轻量状态查询（详见 [MCP 使用说明](mcp.md)）。
 - `gh release list` 和 `git ls-remote` 确认正式版标签为 [1.1.4](https://github.com/Bronzesakon/MiMo-ASR-Assistant/releases/tag/1.1.4)（无 v，引用 12eb3bf）。仅使用该版安装包做资源对照，不以 latest 替代。
 - G0 已获确认，从 main 切出 rewrite/egui。本次迁移允许用 E 盘 Rust 工具链本地编译运行，同时推送分支执行 CI。未授权合并或发布。
