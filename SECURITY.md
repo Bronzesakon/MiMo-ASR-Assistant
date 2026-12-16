@@ -22,7 +22,7 @@
 
 ## 捆绑 ffmpeg.exe 供应链记录（清单 I-02/D-01）
 
-`rewrite/egui` 工作区使用根目录的 `resources/ffmpeg.exe` 与 `resources/ffmpeg.exe.sha256`。迁移分支的 Windows 检查要求两者同时存在，构建校验位于 `crates/mimo-core/build.rs`，运行时校验位于 `crates/mimo-core/src/ffmpeg_exe.rs`。安装态的 ffmpeg SHA-256 与短音频转码已由 Windows CI 的 NSIS 安装器验收（2026-12-15 run #39，提交 `5ff693a`）覆盖。旧框架的审计例外不自动沿用到新依赖树。
+`rewrite/egui` 工作区使用根目录的 `resources/ffmpeg.exe` 与 `resources/ffmpeg.exe.sha256`。迁移分支的 Windows 检查要求两者同时存在，构建校验位于 `crates/mimo-core/build.rs`，运行时校验位于 `crates/mimo-core/src/ffmpeg_exe.rs`。安装态的 ffmpeg SHA-256 与短音频转码已由 Windows CI 的 NSIS 安装器验收（2026-12-16 run #42，提交 `acd67ca`）覆盖。旧框架的审计例外不自动沿用到新依赖树。
 
 以下路径及例外登记仅对应 1.1.4 正式版。`rewrite/egui` 已移除 `src-tauri/` 及其审计例外，旧命令不适用于该分支。
 
@@ -60,13 +60,13 @@ Get-FileHash resources\\ffmpeg.exe -Algorithm SHA256
 | RUSTSEC-2026-0370 | `zvariant 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
 | RUSTSEC-2026-0372 | `zvariant_derive 5.15.1` | Linux 桌面依赖链；本机 Windows GNU 目标依赖树中未出现。 |
 
-扫描期间 Cargo 多次无法在时限内查询 crates.io 包的 yanked 状态，因此撤回状态检查不完整；此轮也未运行 GitHub Windows/MSVC CI。此记录反映 2026-12-14 的依赖树，不代表当前工作区审计结果；**该历史审计结论已撤销**，2026-12-15 Windows CI run #39 已通过定向审计（见上）。旧版 1.1.4 的豁免不适用于原生工作区。
+扫描期间 Cargo 多次无法在时限内查询 crates.io 包的 yanked 状态，因此撤回状态检查不完整；此轮也未运行 GitHub Windows/MSVC CI。此记录反映 2026-12-14 的依赖树，不代表当前工作区审计结果；**该历史审计结论已撤销**，2026-12-16 Windows CI run #42 已通过定向审计（见上）。旧版 1.1.4 的豁免不适用于原生工作区。
 
-**当前审计状态（2026-12-15，已由 CI 验证）**：源码、manifest 与锁文件已移除 `chrono` 及仅由其引入的时间依赖。提交 `5ff693a` 的 [Windows CI run #39](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49683452535) 中，`security` job 先校验 `.cargo/audit.toml` 的 3 条 Linux-only AT-SPI/DBus 忽略项（RUSTSEC-2026-0370、RUSTSEC-2026-0371、RUSTSEC-2026-0372）不在 `x86_64-pc-windows-msvc` 目标依赖图中，再用固定版 `cargo-audit 0.22.2` 运行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。该工具不能区分 GNU/MSVC ABI，未在本机 GNU 目标单独复跑此审计；上方 2026-12-14 的本机失败记录已被本次 CI 结果取代，仅作依赖调整前历史。
+**当前审计状态（2026-12-16，已由 CI 验证）**：源码、manifest 与锁文件已移除 `chrono` 及仅由其引入的时间依赖。提交 `acd67ca` 的 [Windows CI run #42](https://github.com/Bronzesakon/MiMo-ASR-Assistant/actions/runs/49690583695) 中，`security` job 先校验 `.cargo/audit.toml` 的 3 条 Linux-only AT-SPI/DBus 忽略项（RUSTSEC-2026-0370、RUSTSEC-2026-0371、RUSTSEC-2026-0372）不在 `x86_64-pc-windows-msvc` 目标依赖图中，再用固定版 `cargo-audit 0.22.2` 运行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。该工具不能区分 GNU/MSVC ABI，未在本机 GNU 目标单独复跑此审计；上方 2026-12-14 的本机失败记录已被本次 CI 结果取代，仅作依赖调整前历史。
 
 ## 历史：正式版 1.1.4 依赖审计记录（不代表原生工作区）
 
-以下结果仅对应旧版 1.1.4，已撤销对 `rewrite/egui` 原生依赖树的适用性。原生工作区的 `cargo audit` 已由 2026-12-15 Windows CI run #39 按 Windows 目标执行并通过（见上）；不可沿用旧版的“0 漏洞”结论或下列豁免。
+以下结果仅对应旧版 1.1.4，已撤销对 `rewrite/egui` 原生依赖树的适用性。原生工作区的 `cargo audit` 已由 2026-12-16 Windows CI run #42 按 Windows 目标执行并通过（见上）；不可沿用旧版的“0 漏洞”结论或下列豁免。
 
 - `npm audit --omit=dev`：**0 漏洞**。历史修复均由锁文件升级传递依赖完成：PostCSS high 于 2026-08 升至 8.5.25（来自 vite / @vue/compiler-sfc）；nanoid high（GHSA-2v37-7h3g-55p8，size 为 0 时自定义生成器可能死循环）于 2026-09-10 升至 3.3.18（来自 vite → postcss）；2026-11-12 升至 `vue` / `@vue/*` 3.5.45（GHSA-g2v6-rqmx-r4w6 服务端渲染 XSS）、`dompurify` 3.4.17（5 项 DOM XSS 公告，含 critical GHSA-p98j-92pf-mc4p）、`source-map-js` 1.2.2（GHSA-68fv-2mgg-jv7q）。
 - `cargo audit --deny warnings`：已接入 CI security job，cargo-audit 固定为 **0.22.2**（原 0.21.2 已弃用：该版本无法解析 advisory-db 中新增的 CVSS 4.0 条目，`error loading advisory database: unsupported CVSS version: 4.0`，与漏洞无关却恒使 job 失败）。
@@ -105,7 +105,7 @@ Get-FileHash resources\\ffmpeg.exe -Algorithm SHA256
 
 API Key 通过 `SecretString`/`Zeroizing<String>` 持有，Debug 固定脱敏；设置快照只暴露配置状态。服务商凭据只在调用所选服务商 HTTPS API 时使用。旧密钥不兼容或迁移。服务商非成功响应的 HTTP 错误只保留状态码与静态安全说明；响应正文在公共状态构造处被有限读取后丢弃，不进入 `ApiError`、重试日志、任务事件或 UI 回执，避免服务端回显 Authorization 中的 API Key；回归测试使用哨兵字符串确认 Display/Debug 不含响应正文。
 
-源码已切换到上述文件和 Core/UI 类型化队列、历史、设置与任务事件；MCP JSON-RPC 与服务商 API 的 JSON 仍留在外部协议边界。2026-12-15 Windows CI run #39 已通过 224 个 Core 测试、16 个 UI 测试、严格 Clippy、Release 构建及 NSIS 安装器验收；真实窗口 GUI 全链路和真实服务商 Key 的 G2 仍需用户独立确认。
+源码已切换到上述文件和 Core/UI 类型化队列、历史、设置与任务事件；MCP JSON-RPC 与服务商 API 的 JSON 仍留在外部协议边界。2026-12-16 Windows CI run #42 已通过 221 个 Core 测试、16 个 UI 测试、严格 Clippy、Release 构建及 NSIS 安装器验收；真实窗口 GUI 全链路和真实服务商 Key 的 G2 仍需用户独立确认。
 
 ## 数据与隐私
 
