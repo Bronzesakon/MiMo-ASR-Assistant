@@ -404,6 +404,17 @@ mod typed_tests {
     }
 
     #[test]
+    fn admitted_duration_is_visible_before_flash_completion() {
+        let record = TaskRecord::admitted(
+            "id".into(), TaskSource::Mcp, "a.m4a".into(), "C:/a.m4a".into(), 1234, 65.432,
+            Some("C:/out".into()), None,
+        );
+        assert_eq!(record.size, Some(1234));
+        let summary = record.summary();
+        assert_eq!(summary.duration_ms, 65_432);
+    }
+
+    #[test]
     fn status_enum_tracks_activity_and_terminal_wait_states() {
         assert!(TaskStatus::Paused.is_active());
         assert!(TaskStatus::Paused.is_terminal());

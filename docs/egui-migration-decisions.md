@@ -2,7 +2,7 @@
 
 ## Phase 2 原生工作区（2026-12-14）
 
-- 已移除 `src-tauri/`。旧后端 38 个 Rust 文件中，19 个原样复用，17 个适配，入口和托盘由 `tinggao`、`tinggao-ui` 接管。`tinggao-core` 统一处理窗口和 MCP 的任务队列。旧前端暂留作功能与测试对照，根工作区不依赖它。
+- 已移除 `src-tauri/`。旧后端 38 个 Rust 文件中，19 个原样复用，17 个适配，入口和托盘由 `tinggao`、`tinggao-ui` 接管。`tinggao-core` 统一处理窗口和 MCP 的任务队列。旧前端已从主线移除，仅保留在 `archive/tauri-vue` 存档分支。
 - 2026-12-14 本轮 UI 完成后，本机 Windows GNU 锁定依赖验证：Core 224/224、UI 13/13；严格 Clippy `-D warnings` 与 Release 构建均通过。原生窗口通过辅助功能树确认标题和五个设置页；视觉截图、拉伸、DPI、真实密钥流程仍未验证。详见[验证范围](verification.md)。
 
 ## 已批准的新架构（2026-12-15；实现状态以验证记录为准）

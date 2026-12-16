@@ -1,8 +1,15 @@
 # 验证范围
 
-2026-12-16，Windows x64，`rewrite/egui`。G1 已确认，G2 尚未通过，仍待窗口内人工验收。下列结果按验证对象区分。
+2026-12-16，Windows x64，听稿（TingGao，由 `rewrite/egui` 切换而来的主线）。G1 已确认，G2 尚未通过，仍待窗口内人工验收。下列结果按验证对象区分。
 
-## 当前验证结果（2026-12-16，Windows MSVC CI run #46）
+## TingGao 改名与故障修复验证（2026-12-16，Windows MSVC CI run #47）
+
+- 提交 `d9e53a5` 的 [Windows CI run #47](https://github.com/Bronzesakon/TingGao/actions/runs/49811337203) 通过。`rust` job 完成 ffmpeg SHA-256、原生依赖边界、Core 测试清单门槛、`cargo check --workspace --locked`、`cargo test --workspace --locked`（Core 224/224、UI 18/18）、严格 Clippy 与 Release 构建；`security` job 通过 RustSec 审计；`package` job 用 NSIS 生成安装包并在隔离目录完成静默安装/启动/短音频转码/卸载/数据目录哨兵验收，上传 artifact `tinggao-setup-rewrite-egui`（4,268,472 字节，内含 `tinggao-setup.exe` 4,281,439 字节，SHA-256 `982ef60a9fcedcc9e2c758942873ce70890473cd7f06dbc0b8b38c1e38616aa1`）；`release` job 因手动触发分支按条件跳过，未发布正式 Release。
+- 改名：工作区包为 `tinggao-core`/`tinggao-ui`/`tinggao`，主程序 `tinggao.exe`，安装器 `tinggao-setup.exe`；MCP `serverInfo.name=TingGao`、命名管道 `tinggao-mcp-v1-{sid}`；用户数据根 `%APPDATA%\com.tinggao.assistant`；日志文件名前缀 `tinggao_`、临时目录根 `%TEMP%	inggao`、元数据 `.tinggao_meta.json`；环境变量 `TINGGAO_FFMPEG_REQUIRE` 与资源清单 `resources/tinggao.manifest`；旧 Tauri/Vue 源码、npm 配置与旧工作流已从主线移除，旧 main 存档在 `archive/tauri-vue`（`770ea62`）。服务商名称 `MiMo` 及其模型 ID 保留。
+- 修复：左侧文件卡片操作区改用 `shrink_clip_rect` 与父裁剪求交，并为搜索栏/底部设置栏绘制不透明底色，新增 `card_action_buttons_stay_clipped_to_scroll_viewport` 回归测试；MCP `submit` 入队前探测文件大小与时长并写入任务摘要，新增 `admitted_duration_is_visible_before_flash_completion` 测试；Qwen 失败分类可识别内容审核错误码并将非 200 状态携带的限流/服务异常错误码归入可重试，携带 `language_hints` 的分片遇 HTTP 400 时自动去掉提示按自动识别重试一次；失败文案由“不可重试/可重试”改为“请重新转写/临时故障”；对已终态任务的取消请求改为幂等返回当前摘要。
+- 本机 Windows GNU 锁定依赖验证：上述修复后 `cargo test --workspace --offline --locked --target x86_64-pc-windows-gnu` 通过（Core 225/225、UI 18/18），`cargo clippy --workspace --offline --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings` 通过。
+
+## 前序验证结果（2026-12-16，Windows MSVC CI run #46）
 
 - 提交 `e832bb4` 的 [Windows CI run #46](https://github.com/Bronzesakon/TingGao/actions/runs/49798626962) 通过。`rust` job 完成 ffmpeg SHA-256 校验、原生依赖边界检查（无 Tauri/WebView2，Markdown 无 `fetch`/`embedded_image`）、Core 测试清单门槛（至少 217，实际 224）、`cargo check --workspace --locked`、`cargo test --workspace --locked`（Core 224/224、UI 17/17）、`cargo clippy --workspace --locked --all-targets -- -D warnings` 和 Release 构建。
 - `security` job 的 RustSec 审计通过：`.cargo/audit.toml` 仅忽略 3 条 Linux AT-SPI/DBus unmaintained 公告，CI 先确认这些 crate 不在 Windows MSVC 解析图中，再以固定版 `cargo-audit 0.22.2` 执行 `cargo audit --target-arch x86_64 --target-os windows --deny warnings` 并通过。

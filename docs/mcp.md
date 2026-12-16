@@ -1,6 +1,6 @@
 # 内置 MCP
 
-在主应用“设置 → MCP”中开启内置 MCP，无需预先配置工作区或默认输出目录。将正在运行的应用程序绝对路径作为 stdio 客户端的 `command`，`args` 为 `["--mcp"]`。请使用 UTF-8 读写标准输入输出。
+在主应用“设置 → MCP”中开启内置 MCP，无需预先配置工作区或默认输出目录。将正在运行的应用程序绝对路径作为 stdio 客户端的 `command`，`args` 为 `["--mcp"]`。请使用 UTF-8 读写标准输入输出。MCP 初始化响应的 `serverInfo.name` 为 `TingGao`；`submit` 入队前会探测并记录文件大小与时长，供任务摘要显示。
 
 ```json
 {"mcpServers":{"TingGao":{"command":"C:/Apps/TingGao/tinggao.exe","args":["--mcp"]}}}
