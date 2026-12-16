@@ -1903,50 +1903,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
-name = "tinggao"
-version = "1.1.4"
-dependencies = [
- "tinggao-core",
- "tinggao-ui",
- "tokio",
- "winresource",
-]
-
-[[package]]
-name = "tinggao-core"
-version = "1.1.4"
-dependencies = [
- "base64 0.22.1",
- "dirs",
- "futures",
- "hound",
- "log",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "tinggao-ui"
-version = "1.1.4"
-dependencies = [
- "eframe",
- "tinggao-core",
- "pulldown-cmark",
- "rfd",
- "serde",
- "serde_json",
- "tokio",
- "tray-icon",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3378,6 +3334,50 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tinggao"
+version = "1.1.4"
+dependencies = [
+ "tinggao-core",
+ "tinggao-ui",
+ "tokio",
+ "winresource",
+]
+
+[[package]]
+name = "tinggao-core"
+version = "1.1.4"
+dependencies = [
+ "base64 0.23.1",
+ "dirs",
+ "futures",
+ "hound",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "tinggao-ui"
+version = "1.1.4"
+dependencies = [
+ "eframe",
+ "pulldown-cmark",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tinggao-core",
+ "tokio",
+ "tray-icon",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
