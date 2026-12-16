@@ -12,7 +12,7 @@ log = "0.4"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 tokio.workspace = true
 futures = "0.3"
-dirs = "5"
+dirs = "7"
 url = "2"
 thiserror = "2"
 base64 = "0.22"
