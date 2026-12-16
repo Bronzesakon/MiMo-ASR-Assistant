@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { useFilesStore } from '../stores/files'
-import { useSettingsStore } from '../stores/settings'
+import { useBusinessStore } from '../stores/business'
 import { useUiStore } from '../stores/ui'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useImportFlow } from '../composables/useImportFlow'
 
 const files = useFilesStore()
-const settings = useSettingsStore()
+const business = useBusinessStore()
 const ui = useUiStore()
 
 const importFlow = useImportFlow()
@@ -24,7 +24,7 @@ function fmtDur(s: number) {
 }
 
 async function importAudio() {
-  if (!settings.asrKey?.trim()) {
+  if (!business.configured) {
     ui.showToastMessage('请先填写 API Key', 'error')
     ui.isSettingsOpen = true
     return

@@ -18,7 +18,7 @@ import {
   type PolishState,
 } from './taskReducer'
 import { useSettingsStore } from './settings'
-import { useUiStore } from './ui'
+
 
 export interface FileProcessState {
   transcribeStartTime: number
@@ -37,7 +37,7 @@ export type RenderTarget = 'transcription' | 'polish'
 
 export const useFilesStore = defineStore('files', () => {
   const settings = useSettingsStore()
-  const ui = useUiStore()
+  const asrModel = ref('')
 
   const files = ref<FileInfo[]>([])
   const selectedFileId = ref<string | null>(null)
@@ -103,7 +103,7 @@ export const useFilesStore = defineStore('files', () => {
     }
 
     return {
-      modelName: settings.committedConfig.transcriptionModel,
+      modelName: asrModel.value || settings.committedConfig.transcriptionModel,
       outputSpeed: totalOutputSpeed,
       tokenCount: globalTokenCount.value,
     }
@@ -117,8 +117,17 @@ export const useFilesStore = defineStore('files', () => {
    * 添加文件（P5）：返回加入结果，调用方据此决定是否选中/提示。
    * 区别名派发：仅 added 时调用方才选择新文件。
    */
+  function pathKey(path: string) {
+    return path.split('\\').join('/').toLowerCase()
+  }
+
+  function findDuplicate(id: string, path: string) {
+    const key = pathKey(path)
+    return files.value.find(f => f.id === id || pathKey(f.path) === key)
+  }
+
   function addFile(file: FileInfo, maxFiles = 500): AddFileResult {
-    if (files.value.some(f => f.path === file.path)) return 'duplicate'
+    if (findDuplicate(file.id, file.path)) return 'duplicate'
     if (files.value.length >= maxFiles) return 'limitReached'
     files.value.push(file)
     console.log(`[文件] 导入: ${file.name}, 时长=${file.duration.toFixed(1)}s, id=${file.id}`)
@@ -355,57 +364,6 @@ export const useFilesStore = defineStore('files', () => {
     return invoke('cancel_task', { fileId, fileName: file.name, operation, runId, generation }).then(() => {})
   }
 
-  function pauseTranscription(fileId: string) {
-    const file = files.value.find(f => f.id === fileId)
-    if (!file) return
-    updateFile(fileId, { status: 'pausing' })
-    ui.showToastMessage(`${file.name} 正在暂停转写`, 'info')
-    const states = taskStates.get(fileId)
-    if (states) states.transcription = { ...states.transcription, phase: 'pauseRequested' }
-    const { runId, generation } = runInfo(fileId, 'transcription')
-    invoke('pause_task', { fileId, fileName: file.name, runId, generation }).catch((error) => {
-      const current = files.value.find(f => f.id === fileId)
-      if (current?.status === 'pausing') updateFile(fileId, { status: 'transcribing' })
-      if (states) states.transcription = { ...states.transcription, phase: 'running' }
-      ui.showToastMessage(`${file.name} 暂停失败`, 'error')
-      console.error('[暂停] 请求失败:', error)
-    })
-  }
-
-  async function resumeTranscription(fileId: string) {
-    const file = files.value.find(f => f.id === fileId)
-    if (!file) return
-
-    const runId = crypto.randomUUID()
-    updateFile(fileId, { status: 'processing', progress: 0 })
-    startTask(fileId, 'transcription', runId)
-    ui.isTranscribing = true
-
-    try {
-      // 后端从注册表断点读取，不再传 tempDir/startIndex
-      const generation = await invoke<number>('resume_transcription', {
-        fileId,
-        fileName: file.name,
-        operation: 'transcription',
-        runId,
-        apiParams: {
-          base_url: settings.asrBaseUrl,
-          api_key: settings.asrKey,
-          model: settings.committedConfig.transcriptionModel,
-          language: file.language || 'auto',
-        },
-      })
-      setTaskGeneration(fileId, 'transcription', generation)
-    } catch (e) {
-      console.error(`[转写] 继续转写失败: ${file.name}`, e)
-      const errMsg = String(e).replace(/^Error invoking plugin /, '').slice(0, 200)
-      updateFile(fileId, { status: 'failed', error: errMsg })
-      ui.showToastMessage(`${file.name} 继续转写失败`, 'error')
-    }
-
-    ui.isTranscribing = files.value.some(f => f.status === 'transcribing' || f.status === 'processing')
-  }
-
   /** 清理临时目录（新协议：按 fileId + runId + generation，不再传 tempDir） */
   function cleanupFileTemp(fileId: string): Promise<void> {
     const file = files.value.find(f => f.id === fileId)
@@ -422,6 +380,6 @@ export const useFilesStore = defineStore('files', () => {
     scheduleRender, flushRender,
     addFile, removeFile, updateFile, selectFile,
     taskStates, ensureTaskStates, startTask, setTaskGeneration, reduceTaskEvent,
-    requestCancelFile, pauseTranscription, resumeTranscription, cleanupFileTemp,
+    requestCancelFile, cleanupFileTemp, findDuplicate, pathKey, asrModel,
   }
 })

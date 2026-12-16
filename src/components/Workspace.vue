@@ -2,6 +2,7 @@
 import { useFilesStore } from '../stores/files'
 import { ref, watch, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import { markdownToHtml, escapeHtml, needsMarkdownParsing } from '../utils/markdown'
+import FlashTranscript from './FlashTranscript.vue'
 
 const store = useFilesStore()
 const textRef = ref<HTMLElement | null>(null)
@@ -73,7 +74,7 @@ function setupTrackers() {
   polishObserver?.disconnect()
   if (textRef.value) {
     originalObserver = new MutationObserver(() =>
-      scrollTrack(textRef.value, () => autoScrollOriginal.value)
+      scrollTrack(textRef.value, () => !store.selectedFile?.flash && autoScrollOriginal.value)
     )
     originalObserver.observe(textRef.value, { childList: true, characterData: true, subtree: true })
   }
@@ -108,8 +109,14 @@ watch(showDualPanel, () => {
   })
 })
 
+// 结构化结果从首片开始阅读，展开词级时间时不自动跳到底部。
+watch(() => store.selectedFile?.flash, flash => {
+  if (flash && textRef.value) textRef.value.scrollTop = 0
+}, { flush: 'post' })
+
 // 转写渲染 tick → 追踪原文面板
 watch(() => store.transcriptionRenderTick, () => {
+  if (store.selectedFile?.flash) return
   if (autoScrollOriginal.value) nextTick(() => textRef.value && (textRef.value.scrollTop = textRef.value.scrollHeight))
 })
 
@@ -195,9 +202,11 @@ async function copyText(type: 'original' | 'polished') {
         </div>
       </div>
       <div ref="textRef" class="ws-body" @scroll="onScrollOriginal">
-        <div v-if="store.selectedFile.transcription" class="ws-text">{{ store.selectedFile.transcription }}</div>
+        <FlashTranscript v-if="store.selectedFile.flash" :key="store.selectedFile.id" :file="store.selectedFile" :result="store.selectedFile.flash" />
+        <div v-else-if="store.selectedFile.transcription" class="ws-text">{{ store.selectedFile.transcription }}</div>
         <div v-else class="ws-hint">
-          <template v-if="store.selectedFile.status === 'waiting'">点击左侧"转写"按钮开始</template>
+          <template v-if="store.selectedFile.status === 'queued'">正在排队</template>
+          <template v-else-if="store.selectedFile.status === 'waiting'">点击左侧"转写"按钮开始</template>
           <template v-else-if="store.selectedFile.status === 'processing'">音频处理中...</template>
           <template v-else-if="store.selectedFile.status === 'transcribing'">正在转写...</template>
           <template v-else-if="store.selectedFile.status === 'failed'">转写失败</template>
@@ -222,7 +231,8 @@ async function copyText(type: 'original' | 'polished') {
           </div>
         </div>
         <div ref="textRef" class="ws-body" @scroll="onScrollOriginal">
-          <div v-if="store.selectedFile.transcription" class="ws-text md-content" :class="{ 'ws-plain': isTranscriptionPlain }" v-html="transcriptionHtml"></div>
+          <FlashTranscript v-if="store.selectedFile.flash" :key="store.selectedFile.id" :file="store.selectedFile" :result="store.selectedFile.flash" />
+          <div v-else-if="store.selectedFile.transcription" class="ws-text md-content" :class="{ 'ws-plain': isTranscriptionPlain }" v-html="transcriptionHtml"></div>
           <div v-else class="ws-hint">暂无内容</div>
         </div>
       </div>
@@ -249,10 +259,21 @@ async function copyText(type: 'original' | 'polished') {
         </div>
       </div>
     </div>
+    <details v-if="store.selectedFile?.paths?.length" class="output-paths">
+      <summary>{{ store.selectedFile.source === 'mcp' ? 'MCP 输出' : '已导出' }} · {{ store.selectedFile.paths.length }} 个文件</summary>
+      <div v-for="path in store.selectedFile.paths" :key="path">{{ path }}</div>
+    </details>
   </div>
 </template>
 
 <style scoped>
+.output-paths {
+  border-top: 1px solid var(--border-default); padding: var(--space-2) var(--space-4);
+  max-height: 25%; overflow: auto; overflow-wrap: anywhere; user-select: text;
+  font-size: 12px; line-height: 1.7; color: var(--text-secondary);
+}
+.output-paths summary { cursor: pointer; }
+
 .workspace {
   flex: 1;
   display: flex;

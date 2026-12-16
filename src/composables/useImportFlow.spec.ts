@@ -9,7 +9,6 @@ const files = {
   selectFile: vi.fn(),
 }
 const ui = { showToastMessage: vi.fn(), isSettingsOpen: false }
-const settings = { asrKey: 'key' }
 const caps = {
   ensureLoaded: vi.fn(),
   caps: { import: { extensions: ['mp4'], maxBatch: 100, maxFiles: 500, probeConcurrency: 4 } },
@@ -18,7 +17,7 @@ const caps = {
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(10)) }))
 vi.mock('../stores/files', () => ({ useFilesStore: () => files }))
 vi.mock('../stores/ui', () => ({ useUiStore: () => ui }))
-vi.mock('../stores/settings', () => ({ useSettingsStore: () => settings }))
+vi.mock('../stores/business', () => ({ useBusinessStore: () => ({ configured: true }) }))
 vi.mock('../stores/capabilities', () => ({ useCapabilitiesStore: () => caps }))
 
 import { useImportFlow } from './useImportFlow'

@@ -20,17 +20,18 @@ export const PROVIDER_URLS: Record<string, string> = {
   'deepseek': 'https://api.deepseek.com',
 }
 
-const BUILTIN_POLISH_PROVIDERS = ['deepseek', 'mimo-api', 'mimo-token-plan']
+const DEFAULT_POLISH_PROVIDER = 'bailian'
+const DEFAULT_POLISH_MODEL = 'qwen3.8-flash'
 
 /** 内置规整服务商的合法模型集合（H-03 归一基准，与后端 provider 定义一致） */
-const BUILTIN_POLISH_MODELS: Record<string, string[]> = {
+export const BUILTIN_POLISH_MODELS: Record<string, string[]> = {
+  [DEFAULT_POLISH_PROVIDER]: [DEFAULT_POLISH_MODEL],
   'deepseek': ['deepseek-v4-pro', 'deepseek-v4-flash'],
   'mimo-api': ['mimo-v2.6-flash'],
   'mimo-token-plan': ['mimo-v2.6-flash'],
 }
 
-const DEFAULT_POLISH_PROVIDER = 'deepseek'
-const DEFAULT_POLISH_MODEL = 'mimo-v2.6-flash'
+const BUILTIN_POLISH_PROVIDERS = Object.keys(BUILTIN_POLISH_MODELS)
 
 /** 需要落盘的配置字段（用于 dirtyFields 追踪与提交后回填 draft） */
 type FieldKey =
@@ -48,11 +49,11 @@ function defaultConfig(): ApiConfig {
     baseUrl: 'https://api.xiaomimimo.com/v1',
     apiKey: '',
     transcriptionModel: 'mimo-v2.5-asr',
-    polishModel: 'mimo-v2.6-flash',
+    polishModel: DEFAULT_POLISH_MODEL,
     providerKeys: {},
     loggingEnabled: true,
     asrProvider: 'mimo-api',
-    polishProvider: 'deepseek',
+    polishProvider: DEFAULT_POLISH_PROVIDER,
     sliceSeconds: 10,
     customProviders: [],
   }
@@ -142,11 +143,14 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   const polishKey = computed(() => {
+    // 百炼由后端读取共用凭据和地域，前端不发送 Key、掩码或其他服务商地址。
+    if (committedConfig.value.polishProvider === 'bailian') return ''
     const cp = committedCustom(committedConfig.value.polishProvider)
     if (cp) return cp.apiKey
     return committedConfig.value.providerKeys[committedConfig.value.polishProvider] || ''
   })
   const polishBaseUrl = computed(() => {
+    if (committedConfig.value.polishProvider === 'bailian') return ''
     const cp = committedCustom(committedConfig.value.polishProvider)
     if (cp) return cp.baseUrl
     return PROVIDER_URLS[committedConfig.value.polishProvider] || PROVIDER_URLS['deepseek']
@@ -457,6 +461,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const polishProviderOptions = computed(() => {
     const options: CustomModelOption[] = []
     const names: Record<string, string> = {
+      'bailian': '阿里云百炼',
       'deepseek': 'DeepSeek',
       'mimo-api': 'MiMo API',
       'mimo-token-plan': 'MiMo Token Plan',

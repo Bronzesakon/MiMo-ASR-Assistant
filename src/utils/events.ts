@@ -6,7 +6,9 @@
 import { listen } from '@tauri-apps/api/event'
 import { useFilesStore } from '../stores/files'
 import { useUiStore } from '../stores/ui'
+import { useBusinessStore, type BusinessCall } from '../stores/business'
 import type {
+  FlashResult,
   TaskEvent,
   TaskOperation,
   TokenUpdateEvent,
@@ -52,7 +54,7 @@ export function parseTaskEvent(payload: unknown): TaskEvent | null {
 function handleTaskEvent(files: FilesStore, ui: UiStore, event: TaskEvent): void {
   const file = files.files.find(f => f.id === event.fileId)
   if (!file) return
-  if (!files.reduceTaskEvent(event)) return
+  if (!useBusinessStore().applyEvent(event)) return
 
   const op: TaskOperation = event.operation
   switch (event.kind) {
@@ -126,6 +128,15 @@ export async function setupListeners(files: FilesStore, ui: UiStore): Promise<vo
     await reg<unknown>('chat-complete', taskHandler)
     await reg<unknown>('chat-error', taskHandler)
     await reg<unknown>('chat-cancelled', taskHandler)
+    const business = useBusinessStore()
+    await reg<{ fileId: string; result: FlashResult }>('flash-result', business.flashResult)
+    await reg<BusinessCall>('business-call', business.reply)
+    await reg('business-changed', () => { void business.fromUi(business.reload) })
+    await reg<string>('key-requested', provider => {
+      ui.isSettingsOpen = true
+      const label = provider === 'qwen' ? '百炼' : provider === 'mimo-token-plan' ? 'MiMo Token Plan' : 'MiMo API'
+      ui.showToastMessage(`MCP 请求配置 ${label}，请在设置中自行填写密钥`, 'info')
+    })
 
     // 旧格式（对象 payload，内容格式不变）：token-update、prompts-recovery-notice
     await reg<TokenUpdateEvent>('token-update', (data) => {

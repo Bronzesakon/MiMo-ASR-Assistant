@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useSettingsStore } from './stores/settings'
 import { useFilesStore } from './stores/files'
+import { useBusinessStore } from './stores/business'
 import { useUiStore } from './stores/ui'
 import { usePromptsStore } from './stores/prompts'
 import { useCapabilitiesStore } from './stores/capabilities'
@@ -27,7 +28,7 @@ async function init() {
     await setupListeners(useFilesStore(), useUiStore())
     // 配置加载与 splash 最短显示时间并行；提示词文档启动时预加载（F-06.4.4）
     await Promise.all([
-      settings.loadConfig().catch(e => console.error('loadConfig failed:', e)),
+      settings.loadConfig().then(() => useBusinessStore().initialize()),
       usePromptsStore().ensureLoaded().catch(e => console.error('loadPrompts failed:', e)),
       useCapabilitiesStore().ensureLoaded().catch(e => console.error('loadCapabilities failed:', e)),
       new Promise(resolve => setTimeout(resolve, 1200)),
@@ -59,8 +60,8 @@ onUnmounted(() => {
 <template>
   <div class="app">
     <TitleBar />
-    <Toolbar />
-    <div class="main">
+    <Toolbar v-if="initializationState === 'ready'" />
+    <div v-if="initializationState === 'ready'" class="main">
       <FileList />
       <Workspace />
     </div>
@@ -71,7 +72,7 @@ onUnmounted(() => {
     <!-- P2-02：监听注册失败时显示重试 -->
     <div v-if="initializationState === 'failed'" class="init-failed">
       <div class="init-failed-box">
-        <p>事件监听初始化失败，功能可能不可用。</p>
+        <p>任务记录或事件监听初始化失败。</p>
         <button @click="retry">重试</button>
       </div>
     </div>

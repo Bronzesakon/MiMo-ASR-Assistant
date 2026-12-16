@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useSettingsStore } from '../stores/settings'
+import { BUILTIN_POLISH_MODELS, useSettingsStore } from '../stores/settings'
+import BusinessSettings from './BusinessSettings.vue'
 import { useFilesStore } from '../stores/files'
 import { useUiStore } from '../stores/ui'
 import { invoke } from '@tauri-apps/api/core'
@@ -16,6 +17,7 @@ const files = useFilesStore()
 const ui = useUiStore()
 const caps = useCapabilitiesStore()
 const promptManagerRef = ref<InstanceType<typeof PromptManager> | null>(null)
+const businessRef = ref<InstanceType<typeof BusinessSettings> | null>(null)
 const showAsrKey = ref(false)
 const showPolishKey = ref(false)
 const showHelp = reactive<Record<string, boolean>>({ asrKey: false, polishKey: false })
@@ -35,9 +37,8 @@ const asrProviders = [
 ]
 
 const polishProviders = [
-  { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com', prefix: 'sk-', keyLabel: 'DeepSeek API Key', chat: ['deepseek-v4-pro', 'deepseek-v4-flash'] },
-  { id: 'mimo-api', name: 'MiMo API', url: 'https://api.xiaomimimo.com/v1', prefix: 'sk-', keyLabel: 'MiMo API Key', chat: ['mimo-v2.6-flash'] },
-  { id: 'mimo-token-plan', name: 'MiMo Token Plan', url: 'https://token-plan-cn.xiaomimimo.com/v1', prefix: 'tp-', keyLabel: 'MiMo Token Plan Key', chat: ['mimo-v2.6-flash'] },
+  { id: 'deepseek', prefix: 'sk-', keyLabel: 'DeepSeek API Key' },
+  ...asrProviders,
 ]
 
 const currentAsrProv = computed(() => asrProviders.find(p => p.id === store.apiConfig.asrProvider) || asrProviders[0])
@@ -135,6 +136,7 @@ async function close() {
     ui.showToastMessage('有配置未保存成功，请重试', 'error')
     return
   }
+  if (businessRef.value && !(await businessRef.value.save())) return
   ui.isSettingsOpen = false
 }
 
@@ -272,16 +274,9 @@ function openPromptDir() {
           <!-- 转文字 -->
           <div class="section-divider"><span>转文字</span></div>
 
+          <BusinessSettings ref="businessRef" :bailian-polish="store.apiConfig.polishProvider === 'bailian'">
           <div class="field">
-            <label class="label">转写模型</label>
-            <input class="input input-readonly" value="MiMo-V2.5-ASR" readonly />
-            <div class="hint-box">
-              <p class="hint-text">固定使用 MiMo-V2.5-ASR 模型进行语音转写</p>
-            </div>
-          </div>
-
-          <div class="field">
-            <label class="label">转写服务商</label>
+            <label class="label">MiMo 服务</label>
             <CustomSelect
               :model-value="store.apiConfig.asrProvider"
               :options="asrProviders.map(p => ({ value: p.id, label: p.name }))"
@@ -316,6 +311,7 @@ function openPromptDir() {
             </Transition>
           </div>
 
+          <template #queue>
           <div class="field">
             <label class="label">切片时长</label>
             <CustomSelect
@@ -328,6 +324,8 @@ function openPromptDir() {
               <p class="hint-text">单次发送给 API 的音频时长。越短响应越快，越长分片越少。有任务进行或暂停时不可修改。</p>
             </div>
           </div>
+          </template>
+          </BusinessSettings>
 
           <!-- 规整 -->
           <div class="section-divider"><span>规整</span></div>
@@ -347,7 +345,10 @@ function openPromptDir() {
 
           <!-- 内置服务商专属：API Key + 模型下拉 -->
           <template v-if="!isCustomPolishProvider">
-            <div class="field">
+            <div v-if="store.apiConfig.polishProvider === 'bailian'" class="field">
+              <button class="hint-link key-link" @click="businessRef?.focusKey()">管理百炼 API Key（与 Qwen 转写共用）</button>
+            </div>
+            <div v-else class="field">
               <label class="label">{{ currentPolishProv.keyLabel }}</label>
               <div class="key-row">
               <input
@@ -378,7 +379,7 @@ function openPromptDir() {
             <label class="label">规整模型</label>
             <CustomSelect
               :model-value="store.apiConfig.polishModel"
-              :options="currentPolishProv.chat.map(m => ({ value: m, label: m }))"
+              :options="(BUILTIN_POLISH_MODELS[store.apiConfig.polishProvider] || []).map(m => ({ value: m, label: m }))"
               @update:model-value="onPolishModelChange"
             />
           </div>
@@ -539,6 +540,13 @@ function openPromptDir() {
 .save-error .save-error-text {
   font-size: 12px;
   color: var(--danger);
+}
+
+.key-link {
+  border: none;
+  padding: 0;
+  background: none;
+  font-size: 12px;
 }
 
 .field {

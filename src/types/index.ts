@@ -1,10 +1,42 @@
+export interface FlashWord {
+  speaker_id?: number | null
+  text: string
+  begin_time: number
+  end_time: number
+  punctuation?: string
+}
+
+export interface FlashSentence extends Omit<FlashWord, 'punctuation'> {
+  words: FlashWord[]
+}
+
+export interface FlashResult {
+  model: string
+  parameters: Record<string, unknown>
+  duration_ms: number
+  usage: Record<string, number>
+  text: string
+  chunks: Array<{
+    index: number
+    start_ms: number
+    end_ms: number
+    sentences: FlashSentence[]
+  }>
+}
+
 export interface FileInfo {
+  source?: 'manual' | 'mcp' | 'ai'
+  flash?: FlashResult
+  model?: string
+  outputDir?: string
+  paths?: string[]
+  queuedOperation?: TaskOperation
   id: string
   name: string
   path: string
   duration: number
   size: number
-  status: 'waiting' | 'processing' | 'transcribing' | 'pausing' | 'paused' | 'polishing' | 'completed' | 'failed' | 'cancelling' | 'cancelled'
+  status: 'waiting' | 'queued' | 'processing' | 'transcribing' | 'pausing' | 'paused' | 'polishing' | 'completed' | 'failed' | 'cancelling' | 'cancelled'
   progress: number
   transcription: string
   polished: string

@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import { useFilesStore } from '../stores/files'
-import { useSettingsStore } from '../stores/settings'
+import { useBusinessStore } from '../stores/business'
 import { useUiStore } from '../stores/ui'
 import { usePromptsStore } from '../stores/prompts'
-import { invoke } from '@tauri-apps/api/core'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import SingleChoiceDialog from './SingleChoiceDialog.vue'
 import PromptPickerDialog from './PromptPickerDialog.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
-import type { FileInfo, PromptSnapshot, TaskOperation } from '../types'
+import type { FileInfo } from '../types'
 import { useImportFlow } from '../composables/useImportFlow'
 import { useExportFlow } from '../composables/useExportFlow'
 
 const files = useFilesStore()
-const settings = useSettingsStore()
+const business = useBusinessStore()
 const ui = useUiStore()
 const prompts = usePromptsStore()
 const importFlow = useImportFlow()
@@ -50,6 +49,7 @@ const fileList = computed(() => {
 
 const statusMap: Record<string, { label: string; cls: string }> = {
   waiting: { label: '等待转写', cls: 's-waiting' },
+  queued: { label: '排队中', cls: 's-waiting' },
   processing: { label: '准备中', cls: 's-active' },
   transcribing: { label: '转写中', cls: 's-active' },
   pausing: { label: '正在暂停', cls: 's-pausing' },
@@ -57,7 +57,7 @@ const statusMap: Record<string, { label: string; cls: string }> = {
   polishing: { label: '规整中', cls: 's-active' },
   completed: { label: '已完成', cls: 's-done' },
   failed: { label: '失败', cls: 's-error' },
-  cancelling: { label: '删除中', cls: 's-pausing' },
+  cancelling: { label: '取消中', cls: 's-pausing' },
   cancelled: { label: '已取消', cls: 's-done' },
 }
 
@@ -85,35 +85,7 @@ function fmtDur(s: number) {
 function select(id: string) { closeAllDropdowns(); files.selectFile(id) }
 async function remove(id: string, e: Event) {
   e.stopPropagation(); closeAllDropdowns()
-  const file = files.files.find(f => f.id === id)
-  if (!file) return
-  if (file.status === 'cancelling') return
-  const previousStatus = file.status
-
-  // P1-02：删除进行中的文件不立即移除，先置"删除中"并取消任务，成功后再从列表移除
-  const active = ['transcribing', 'processing', 'pausing', 'polishing', 'cancelling'].includes(file.status)
-  if (active) {
-    const op: TaskOperation = file.status === 'polishing' ? 'polish' : 'transcription'
-    files.updateFile(id, { status: 'cancelling' })
-    try {
-      await files.requestCancelFile(id, op)
-    } catch (err) {
-      console.error('[删除] 取消失败:', err)
-      files.updateFile(id, { status: previousStatus, error: '取消失败，文件未删除' })
-      ui.showToastMessage('取消失败，文件未删除', 'error')
-      return
-    }
-  } else if (file.status === 'paused') {
-    try {
-      await files.requestCancelFile(id, 'transcription')
-    } catch (err) {
-      console.error('[删除] 暂停任务取消失败:', err)
-      files.updateFile(id, { error: '取消失败，文件未删除' })
-      ui.showToastMessage('取消失败，文件未删除', 'error')
-      return
-    }
-  }
-  files.removeFile(id)
+  await business.fromUi(() => business.remove(id))
 }
 
 // 拖拽导入（音频 + 视频容器，视频由捆绑 ffmpeg 提取音轨）
@@ -142,57 +114,13 @@ function showLanguageSelector(fileId: string) {
 function confirmLanguage(fileId: string, language: string) {
   showLangMenu.value = null
   saveLang(language)
-  transcribeFile(fileId, language)
+  void business.fromUi(() => business.transcribe(fileId, language))
 }
 
 function onLangSelect(value: string) {
   const id = showLangMenu.value
   if (!id) return
   confirmLanguage(id, value)
-}
-
-async function transcribeFile(fileId: string, language: string) {
-  const file = files.files.find(f => f.id === fileId)
-  if (!file || file.status === 'transcribing' || file.status === 'processing' || file.status === 'pausing') return
-
-  console.log(`[转写] 开始: ${file.name}, 语言=${language}`)
-  // 新协议：前端生成 runId，后端返回 generation（不依赖 tempDir 断点参数）
-  const runId = crypto.randomUUID()
-
-  files.updateFile(fileId, {
-    status: 'processing', progress: 0,
-    transcription: '', polished: '',
-    transcriptionWordCount: 0, polishedWordCount: 0,
-    polishStage: 'idle', error: undefined,
-    tempDir: undefined, lastCompletedIndex: undefined, resumeTotal: undefined,
-    language,
-  })
-  // 新一轮转写：两面板渲染模式重置为纯文本（清单 F-02 方案 a）
-  files.startTask(fileId, 'transcription', runId)
-  ui.isTranscribing = true
-
-  try {
-    const generation = await invoke<number>('process_and_transcribe', {
-      fileId,
-      operation: 'transcription',
-      runId,
-      filePath: file.path,
-      apiParams: {
-        base_url: settings.asrBaseUrl,
-        api_key: settings.asrKey,
-        model: settings.apiConfig.transcriptionModel,
-        language,
-      },
-    })
-    files.setTaskGeneration(fileId, 'transcription', generation)
-  } catch (e) {
-    console.error(`[转写] 失败: ${file.name}`, e)
-    const errMsg = String(e).replace(/^Error invoking plugin /, '').slice(0, 200)
-    files.updateFile(fileId, { status: 'failed', error: errMsg })
-    ui.showToastMessage(`${file?.name || '文件'} 转写失败`, 'error')
-  }
-
-  ui.isTranscribing = files.hasActiveFiles
 }
 
 // 规整入口（F-06.6）：每次点击都先弹提示词选择菜单，不直接发起规整
@@ -238,78 +166,18 @@ async function selectAndPolish(fileId: string, promptId: string) {
   if (selectPending.value) return
   selectPending.value = true
   try {
-    const doc = await prompts.selectPrompt(promptId)
-    const entry = doc.prompts.find(p => p.id === promptId)
-    if (!entry) throw new Error('未找到提示词条目')
-    pickerFileId.value = null
-    polishFile(fileId, { id: entry.id, title: entry.title, content: entry.content })
-  } catch (e) {
-    console.error('[规整] 提示词选择保存失败:', e)
-    ui.showToastMessage('提示词选择保存失败，未开始规整', 'error')
+    if (await business.fromUi(() => business.polish(fileId, promptId))) {
+      pickerFileId.value = null
+      files.selectFile(fileId)
+    }
   } finally {
     selectPending.value = false
   }
 }
 
-// F-06.4.6：只使用传入的快照，避免异步期间串用新选择
-async function polishFile(fileId: string, snapshot: PromptSnapshot) {
+function stopPolish(fileId: string) {
   closeAllDropdowns()
-  const file = files.files.find(f => f.id === fileId)
-  if (!file || !file.transcription || file.status === 'polishing') return
-
-  console.log(`[规整] 开始: ${file.name}, 文本长度=${file.transcription.length}`)
-
-  files.selectFile(fileId)
-  files.updateFile(fileId, {
-    polished: '', polishedWordCount: 0,
-    status: 'polishing', polishStage: 'sending', error: undefined,
-  })
-
-  const runId = crypto.randomUUID()
-  files.startTask(fileId, 'polish', runId)
-
-  try {
-    // B-11：start_chat IPC 参数聚合为 request 结构；新协议传 runId，返回 generation
-    const generation = await invoke<number>('start_chat', {
-      request: {
-        fileId,
-        fileName: file.name,
-        systemPrompt: snapshot.content,
-        userText: file.transcription,
-        audioDataUrl: null,
-        apiParams: {
-          base_url: settings.polishBaseUrl,
-          api_key: settings.polishKey,
-          model: settings.committedConfig.polishModel,
-          language: 'auto',
-        },
-        responseFormat: null,
-      },
-      runId,
-    })
-    files.setTaskGeneration(fileId, 'polish', generation)
-  } catch (e) {
-    console.error(`[规整] 失败: ${file.name}`, e)
-    const errMsg = String(e).replace(/^Error invoking plugin /, '').slice(0, 200)
-    files.updateFile(fileId, { status: 'completed', polishStage: 'failed', error: errMsg })
-    ui.showToastMessage(`${file?.name || '文件'} 规整失败`, 'error')
-  }
-}
-
-async function stopPolish(fileId: string) {
-  closeAllDropdowns()
-  const file = files.files.find(f => f.id === fileId)
-  if (!file || file.status !== 'polishing') return
-  files.updateFile(fileId, { status: 'cancelling' })
-  try {
-    await files.requestCancelFile(fileId, 'polish')
-  } catch (e) {
-    console.error('[规整] 停止取消失败:', e)
-    files.updateFile(fileId, { status: 'completed', polishStage: 'failed', error: '取消失败' })
-    ui.showToastMessage(`${file.name} 停止规整失败`, 'error')
-    return
-  }
-  ui.showToastMessage(`${file.name} 已停止规整`, 'info')
+  void business.fromUi(() => business.cancel(fileId, 'polish'))
 }
 
 async function exportFile(fileId: string, type: 'original' | 'polished') {
@@ -400,7 +268,7 @@ function polishStageText(file: FileInfo): string {
         </div>
 
         <div class="file-row-meta">
-          <span class="file-meta">{{ fmtDur(f.duration) }}</span>
+          <span class="file-meta">{{ f.source === 'mcp' ? 'MCP' : f.source === 'ai' ? 'AI' : '手动' }} · {{ fmtDur(f.duration) }}</span>
           <span class="file-status" :class="f.error ? 's-error' : (f.status === 'completed' && f.polishStage === 'failed' ? 's-error' : statusMap[f.status]?.cls)">
             <template v-if="f.status === 'processing'">{{ f.stage || '准备中' }}</template>
             <template v-else-if="f.status === 'transcribing'">转写中 {{ f.progress }}%</template>
@@ -417,27 +285,31 @@ function polishStageText(file: FileInfo): string {
         </div>
 
         <div class="file-actions">
-          <!-- 暂停中：黄色提示，不可点击 -->
-          <button v-if="f.status === 'pausing'"
+          <button v-if="f.status === 'queued'" class="action-btn btn-pause"
+            @click.stop="business.fromUi(() => business.cancel(f.id, f.queuedOperation ?? 'transcription'))">
+            取消排队
+          </button>
+          <button v-else-if="f.status === 'pausing'"
             class="action-btn btn-pausing" disabled>
             正在暂停
           </button>
           <!-- 已暂停：绿色继续按钮 -->
           <button v-else-if="f.status === 'paused'"
             class="action-btn btn-primary"
-            @click.stop="files.resumeTranscription(f.id)">
+            @click.stop="business.fromUi(() => business.task(f.id, 'resume'))">
             继续转写
           </button>
           <!-- 转写中：红色暂停按钮 -->
           <button v-else-if="f.status === 'transcribing'"
             class="action-btn btn-pause"
-            @click.stop="files.pauseTranscription(f.id)">
+            @click.stop="business.fromUi(() => business.task(f.id, 'pause'))">
             暂停转写
           </button>
           <!-- 默认：转写/重新转写 -->
           <button v-else
             class="action-btn btn-primary"
-            :class="{ disabled: f.status === 'processing' || f.status === 'polishing' }"
+            :disabled="['processing','polishing','cancelling'].includes(f.status)"
+            :class="{ disabled: ['processing','polishing','cancelling'].includes(f.status) }"
             @click.stop="showLanguageSelector(f.id)"
           >
             {{ (f.status === 'completed' || f.status === 'failed' || f.status === 'polishing') ? '重新转写' : '转写' }}
@@ -452,7 +324,8 @@ function polishStageText(file: FileInfo): string {
           </button>
           <button v-else
             class="action-btn"
-            :class="{ disabled: !f.transcription || ['transcribing','processing','pausing','paused','waiting'].includes(f.status) || prompts.loadFailed }"
+            :disabled="!f.transcription || !['completed','failed','cancelled'].includes(f.status) || prompts.loadFailed"
+            :class="{ disabled: !f.transcription || !['completed','failed','cancelled'].includes(f.status) || prompts.loadFailed }"
             @click.stop="openPolishPicker(f.id)"
           >
             {{ f.polished ? '重新规整' : 'AI 规整' }}

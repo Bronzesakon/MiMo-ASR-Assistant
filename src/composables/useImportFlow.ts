@@ -5,7 +5,7 @@ import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useFilesStore } from '../stores/files'
 import { useUiStore } from '../stores/ui'
-import { useSettingsStore } from '../stores/settings'
+import { useBusinessStore } from '../stores/business'
 import { useCapabilitiesStore } from '../stores/capabilities'
 
 /** 批次汇总（P5）：成功/重复/无效/探测失败/超限数量 */
@@ -29,7 +29,7 @@ const FALLBACK_EXTS = ['wav', 'mp3', 'm4a', 'flac', 'ogg', 'mp4', 'mkv', 'avi', 
 export function useImportFlow() {
   const files = useFilesStore()
   const ui = useUiStore()
-  const settings = useSettingsStore()
+  const business = useBusinessStore()
   const caps = useCapabilitiesStore()
 
   const importing = ref(false)
@@ -84,7 +84,7 @@ export function useImportFlow() {
    */
   async function importPaths(paths: string[]): Promise<ImportSummary | null> {
     if (importing.value) return null
-    if (!settings.asrKey?.trim()) {
+    if (!business.configured) {
       ui.showToastMessage('请先填写 API Key', 'error')
       ui.isSettingsOpen = true
       return null
@@ -137,6 +137,7 @@ export function useImportFlow() {
         path: r.path,
         duration: r.duration,
         size: 0,
+        source: 'manual',
         status: 'waiting',
         progress: 0,
         transcription: '',
