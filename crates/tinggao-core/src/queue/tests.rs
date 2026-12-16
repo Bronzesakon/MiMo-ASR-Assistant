@@ -31,6 +31,17 @@ fn manual_and_mcp_share_fifo_and_deduplicate_paths() {
 }
 
 #[test]
+fn missing_duration_backfill_only_targets_records_without_result_or_duration() {
+    let mut manual = TaskRecord::admitted("a".into(), TaskSource::Manual, "a.m4a".into(), "C:/a.m4a".into(), 0, 0.0, None, None);
+    assert!(needs_duration_backfill(&manual));
+    manual.duration = Some(12.5);
+    assert!(!needs_duration_backfill(&manual));
+    manual.duration = Some(0.0);
+    manual.flash = Some(FlashSnapshot::default());
+    assert!(!needs_duration_backfill(&manual));
+}
+
+#[test]
 fn mailbox_rejects_old_runs_and_preserves_terminal_text() {
     let mut m = Mail { run: "run".into(), ..Default::default() };
     let mut event = crate::state::TaskEvent::new(

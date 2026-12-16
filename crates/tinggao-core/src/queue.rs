@@ -397,18 +397,53 @@ async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, lan
 }
 const FLASH: &str = "qwen-audio-3.1-asr-flash";
 
+fn needs_duration_backfill(file: &TaskRecord) -> bool {
+    file.flash.is_none() && file.duration.unwrap_or(0.0) <= 0.0 && !file.path.is_empty()
+}
+
 pub(crate) fn start(app: Arc<AppState>, mut rx: mpsc::Receiver<Request>, limit: usize) -> Result<(), String> {
     let mut files = business::history_get(app.clone())?;
     let mut changed = false;
     for file in &mut files { changed |= file.recover()?; }
     let mut queue = Queue { files, pending: Default::default(), running: vec![], limit };
     if changed { persist(&app, &queue)?; }
+    let missing: Vec<(String, String)> = queue.files.iter()
+        .filter(|file| needs_duration_backfill(file))
+        .map(|file| (file.id.clone(), file.path.clone()))
+        .collect();
+    let (meta_tx, mut meta_rx) = mpsc::unbounded_channel::<Vec<(String, u64, f64)>>();
+    let mut backfill_pending = !missing.is_empty();
+    if backfill_pending {
+        let probe_app = app.clone();
+        tokio::spawn(async move {
+            let mut updates = Vec::new();
+            for (id, path) in missing {
+                let size = tokio::fs::metadata(&path).await.map(|meta| meta.len()).unwrap_or(0);
+                let duration = crate::commands::fs::get_audio_duration(probe_app.clone(), path).await.unwrap_or(0.0);
+                if duration > 0.0 || size > 0 { updates.push((id, size, duration)); }
+            }
+            if !updates.is_empty() { let _ = meta_tx.send(updates); }
+        });
+    }
     tokio::spawn(async move {
         loop {
             let mut response = None;
             let dirty = tokio::select! {
                 _ = app.events.wake.notified() => queue.drain(&app).await,
                 _ = app.changed.notified() => { if let Ok(settings) = business::load(&app) { queue.limit = settings.concurrency; } true },
+                updates = meta_rx.recv(), if backfill_pending => {
+                    backfill_pending = false;
+                    let mut dirty = false;
+                    if let Some(updates) = updates {
+                        for (id, size, duration) in updates {
+                            if let Some(file) = queue.files.iter_mut().find(|file| file.id == id) {
+                                if file.duration.unwrap_or(0.0) <= 0.0 && duration > 0.0 { file.duration = Some(duration); dirty = true; }
+                                if file.size.unwrap_or(0) == 0 && size > 0 { file.size = Some(size); dirty = true; }
+                            }
+                        }
+                    }
+                    dirty
+                }
                 request = rx.recv() => {
                     let Some(request) = request else { break };
                     let Request { command, reply } = request;
