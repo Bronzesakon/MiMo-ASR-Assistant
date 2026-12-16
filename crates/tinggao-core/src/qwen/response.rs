@@ -1,6 +1,5 @@
 use super::{ApiError, FlashResult};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -178,13 +177,23 @@ impl Stream {
     }
 }
 
+fn no_words_response(body:&str) -> bool {
+    body.to_ascii_uppercase().contains("ASR_RESPONSE_HAVE_NO_WORDS")
+}
+
 pub(super) async fn read(mut response:reqwest::Response,diarize:bool,secret:&str) -> Result<Transcript,ApiError> {
     use reqwest::header::{CONTENT_TYPE,RETRY_AFTER};
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let retry_after=response.headers().get(RETRY_AFTER).and_then(|v|v.to_str().ok()?.trim().parse().ok());
         let body = crate::endpoint::read_body_limited(response,64*1024).await.ok();
-        let error = body.as_deref().and_then(|s|serde_json::from_str::<Value>(s).ok());
+        if body.as_deref().is_some_and(no_words_response) {
+            // 静音/无语音分片会被服务商以 400 + ASR_RESPONSE_HAVE_NO_WORDS 拒绝；
+            // 按空分片推进时间轴并继续后续分片，不能中断整份音频。
+            crate::warn!("Flash 分片返回 ASR_RESPONSE_HAVE_NO_WORDS（未识别到语音），按空结果继续");
+            return Ok(Transcript::default());
+        }
+        let error = body.as_deref().and_then(crate::api::provider_error_json);
         let (code, _, _) = error.as_ref().map(crate::api::provider_error_fields).unwrap_or((None, None, None));
         let code = code.unwrap_or_default();
         let detail = crate::api::provider_error_detail(error.as_ref(), body.as_deref(), Some(secret));
@@ -283,7 +292,7 @@ impl FlashResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use crate::{audio::Slice,qwen::{Session,Options}};
 
     fn sentence(id:u64,text:&str,end:u64) -> Value {
@@ -355,5 +364,14 @@ mod tests {
         assert!(text.contains("HTTP 错误: 400"));
         assert!(text.contains("code=InvalidParameter"));
         assert!(text.contains("message=bad audio"));
+        let body = r#"data:{"request_id":"req-1","code":"CLIENT_ERROR","message":"ASR_RESPONSE_HAVE_NO_WORDS"}"#;
+        assert!(no_words_response(body));
+        let parsed = crate::api::provider_error_json(body).expect("SSE data JSON should parse");
+        assert_eq!(crate::api::provider_error_fields(&parsed), (Some("CLIENT_ERROR"), Some("ASR_RESPONSE_HAVE_NO_WORDS"), Some("req-1")));
+        let detail = crate::api::provider_error_detail(Some(&parsed), Some(body), Some("secret"));
+        assert!(detail.contains("code=CLIENT_ERROR"));
+        assert!(detail.contains("message=ASR_RESPONSE_HAVE_NO_WORDS"));
+        assert!(detail.contains("request_id=req-1"));
+        assert!(!no_words_response(r#"{"code":"InvalidParameter","message":"bad audio"}"#));
     }
 }

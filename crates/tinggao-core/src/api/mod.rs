@@ -235,6 +235,22 @@ pub(crate) fn provider_error_fields(json: &serde_json::Value) -> (Option<&str>, 
     (code, message, request_id)
 }
 
+/// 解析服务商错误 JSON；兼容部分网关以 `data:{...}` SSE 片段返回错误 JSON 的形式。
+pub(crate) fn provider_error_json(text: &str) -> Option<serde_json::Value> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        return Some(value);
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(data) = trimmed.strip_prefix("data:") {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
 /// 构造脱敏后的错误详情后缀，形如 ` [code=...; message=...; request_id=...]`；无信息时为空串。
 pub(crate) fn provider_error_detail(
     json: Option<&serde_json::Value>,
@@ -278,7 +294,7 @@ async fn status_error(response: reqwest::Response, secret: Option<&str>) -> ApiE
         None
     };
     let body = crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await.ok();
-    let json = body.as_deref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let json = body.as_deref().and_then(provider_error_json);
     let detail = provider_error_detail(json.as_ref(), body.as_deref(), secret);
     ApiError::HttpStatus {
         status: status.as_u16(),
