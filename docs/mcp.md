@@ -1,6 +1,6 @@
 # 内置 MCP
 
-在主应用“设置 → MCP”中开启内置 MCP，无需预先配置工作区或默认输出目录。将正在运行的应用程序绝对路径作为 stdio 客户端的 `command`，`args` 为 `["--mcp"]`。请使用 UTF-8 读写标准输入输出。MCP 初始化响应的 `serverInfo.name` 为 `TingGao`；`submit` 入队前会探测并记录文件大小与时长，供任务摘要显示。
+在主应用“设置 → MCP”中开启内置 MCP，无需预先配置工作区或默认输出目录。将正在运行的应用程序绝对路径作为 stdio 客户端的 `command`，`args` 为 `["--mcp"]`。设置页会自动探测并显示“当前安装路径（自动探测）”，同时给出以该路径为 `command` 的“MCP 配置示例”JSON（可点击“复制配置示例”）；若路径探测失败，示例中的 `command` 会显示占位路径，需要手动改为实际安装路径。请使用 UTF-8 读写标准输入输出。MCP 初始化响应的 `serverInfo.name` 为 `TingGao`；`submit` 入队前会探测并记录文件大小与时长，供任务摘要显示。
 
 ```json
 {"mcpServers":{"TingGao":{"command":"C:/Apps/TingGao/tinggao.exe","args":["--mcp"]}}}
@@ -17,4 +17,4 @@
 5. `prompts` 的 `action` 支持 `list`、`select`、`create`、`update`、`sort`。`polish` 不传 `prompt_id` 时使用当前选中提示词；显式传 `prompt_id` 只对本次规整生效，不改变当前选中项（需要切换选中项请调用 `prompts` 的 `select`）。`cancel_polish` 停止规整。规整会将文本与提示词发送至所选模型。
 6. MCP 转写自动导出 `txt`、`json`、`meta` 到该任务提交时指定的 `output_dir`。`export` 可再传 `formats`、`speakers` 和 `output_dir`（省略时使用记录保存的输出目录）；`open_output` 打开记录输出目录。每片的说话人编号独立，必须以片序号和 `speaker_id` 共同定位。MiMo 不提供的字段不能作为真实时间戳使用。
 
-不提供任意文件读取接口、URL、进程或数据库操作。不允许 MCP 自行修改 MCP 开关、服务商密钥或删除数据；输入与导出路径由调用方直接提供，访问权限由客户端权限管理负责。关闭 MCP 不取消已经进入应用队列的业务任务。
+不提供任意文件读取接口、URL、进程或数据库操作。不允许 MCP 自行修改 MCP 开关、服务商密钥或删除数据；输入与导出路径由调用方直接提供，访问权限由客户端权限管理负责。关闭 MCP 不取消已经进入应用队列的业务任务。转写任务遇到 HTTP 429 限流时会自动重试等待（不限制尝试次数，遵循退避封顶并响应取消/暂停），其他临时错误的自动重试最多 3 次。

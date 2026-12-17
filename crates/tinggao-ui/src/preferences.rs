@@ -110,6 +110,21 @@ fn parse_vocabulary(text: &str) -> BTreeMap<String, u8> {
     vocabulary
 }
 
+/// 生成可直接粘贴到支持 stdio MCP 客户端配置的示例 JSON；command 使用当前探测到的程序路径。
+fn mcp_config_example(executable: &str) -> String {
+    let detected = executable.trim();
+    let command = if detected.is_empty() { "C:/path/to/tinggao.exe" } else { detected };
+    serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "TingGao": {
+                "command": command,
+                "args": ["--mcp"]
+            }
+        }
+    }))
+    .unwrap_or_default()
+}
+
 fn sized_secondary(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     ui.allocate_ui_with_layout(
         egui::vec2(width, design::CONTROL),
@@ -1108,11 +1123,33 @@ impl Preferences {
             ui.checkbox(&mut self.mcp_enabled, "启用内置 MCP");
             components::field_hint(ui, "开启后，客户端每次调用直接传入音视频路径和输出目录；文件访问权限由调用方（agent）管理。");
         });
-        components::field(ui, "可执行文件", |ui| {
+        let detected = !self.executable.trim().is_empty();
+        components::field(ui, "当前安装路径（自动探测）", |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.executable).desired_width(f32::INFINITY).interactive(false));
-            components::field_hint(ui, "MCP 可执行文件由应用托管，设置页仅允许查看；请只允许可信的本机客户端连接。");
+            components::field_hint(ui, if detected {
+                "自动探测到的当前运行程序完整路径，作为下方 MCP 示例配置的 command；路径由应用托管，无需手动填写。"
+            } else {
+                "未能探测到当前程序路径，请确认安装位置或启动方式后重试；MCP 示例中的 command 需改为实际路径。"
+            });
         });
-        components::muted(ui, "转写并发数与每分钟请求上限同时影响 MCP 请求，请在“转文字”中调整。");
+        let example = mcp_config_example(&self.executable);
+        components::field(ui, "MCP 配置示例", |ui| {
+            let mut displayed = example.clone();
+            ui.add(
+                egui::TextEdit::multiline(&mut displayed)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(9)
+                    .interactive(false),
+            );
+            ui.add_space(design::SPACE_2);
+            if components::secondary(ui, "复制配置示例").clicked() {
+                ui.ctx().copy_text(example.clone());
+                self.notice = Some("MCP 配置示例已复制".into());
+            }
+            components::field_hint(ui, "将示例 JSON 加入支持 stdio MCP 的客户端配置；主程序需保持运行，且仅允许可信的本机客户端连接。");
+        });
+        components::muted(ui, "转写并发与每分钟请求上限同时影响 MCP 请求，请在“转文字”中调整。");
         ui.add_space(design::SPACE_4);
         if components::primary(ui, "保存 MCP 设置").clicked() && !self.busy {
             self.save_business_all(core);
@@ -1308,6 +1345,18 @@ mod tests {
             qwen_concurrency:16, qwen_rpm:540, mcp_enabled:false, executable:None,
         };
         assert!(snapshot.qwen_configured);
+    }
+
+    #[test]
+    fn mcp_config_example_uses_detected_installation_path() {
+        let path = r"C:\Users\wdn32\AppData\Local\Programs\听稿\tinggao.exe";
+        let text = mcp_config_example(path);
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["mcpServers"]["TingGao"]["command"].as_str(), Some(path));
+        assert_eq!(value["mcpServers"]["TingGao"]["args"], serde_json::json!(["--mcp"]));
+        assert!(text.contains("TingGao"));
+        let fallback: serde_json::Value = serde_json::from_str(&mcp_config_example("   ")).unwrap();
+        assert_eq!(fallback["mcpServers"]["TingGao"]["command"].as_str(), Some("C:/path/to/tinggao.exe"));
     }
 
     #[test]

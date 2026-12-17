@@ -34,6 +34,19 @@ fn bailian_config(settings: crate::business::Settings) -> Result<api::ApiConfig,
     })
 }
 
+fn resolve_chat_config(
+    api_params: super::ApiParams,
+    load_settings: impl FnOnce() -> Result<crate::business::Settings, String>,
+) -> Result<(bool, api::ApiConfig), String> {
+    if is_bailian(&api_params) {
+        let settings = load_settings().map_err(|_| "无法读取百炼账号设置".to_string())?;
+        let config = bailian_config(settings)?;
+        Ok((true, config))
+    } else {
+        Ok((false, api_params.into()))
+    }
+}
+
 /// 流式聊天文本（携带 file_id 做事件隔离，含日志）
 pub async fn start_chat(
     handle: std::sync::Arc<AppState>,
@@ -56,14 +69,8 @@ pub async fn start_chat(
         user_text.len()
     );
 
-    let bailian = is_bailian(&api_params);
-    let config: api::ApiConfig = if bailian {
-        let settings = crate::business::load(&handle)
-            .map_err(|_| CommandError::new("CHAT_CONFIG", "无法读取百炼账号设置"))?;
-        bailian_config(settings).map_err(|e| CommandError::new("CHAT_CONFIG", e))?
-    } else {
-        api_params.into()
-    };
+    let (bailian, config) = resolve_chat_config(api_params, || crate::business::load(&handle))
+        .map_err(|e| CommandError::new("CHAT_CONFIG", e))?;
     let limiter = &handle.chat;
     let registry = &handle.registry;
 
@@ -217,5 +224,37 @@ mod tests {
         assert_eq!(cfg.api_key.expose(), "test-key");
         assert_eq!(cfg.base_url, "https://maas.qianwenaiapi.com/compatible-mode/v1");
         assert_eq!(cfg.base_url, crate::qwen::CHAT_BASE_URL);
+    }
+
+    #[test]
+    fn configured_bailian_task_params_resolve_to_official_chat_base_url() {
+        let params = crate::queue::qwen_task_params(
+            true,
+            &crate::config_store::SecretString::new("test-key".into()),
+            &[],
+        )
+        .unwrap();
+        assert!(is_bailian(&params));
+        let (bailian, cfg) = resolve_chat_config(params, || Ok(Settings {
+            qwen_key: crate::config_store::SecretString::new("test-key".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(bailian);
+        assert_eq!(cfg.base_url, crate::qwen::CHAT_BASE_URL);
+        assert_eq!(cfg.model, BAILIAN_QWEN);
+        assert_eq!(cfg.api_key.expose(), "test-key");
+    }
+
+    #[test]
+    fn empty_bailian_key_fails_before_request() {
+        let params = crate::queue::qwen_task_params(
+            true,
+            &crate::config_store::SecretString::new("test-key".into()),
+            &[],
+        )
+        .unwrap();
+        let error = resolve_chat_config(params, || Ok(Settings::default())).unwrap_err();
+        assert_eq!(error, "请先配置百炼 API Key");
     }
 }

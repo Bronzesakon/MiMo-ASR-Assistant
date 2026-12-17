@@ -355,11 +355,41 @@ fn polish_prompt_content(document: &commands::prompts::PromptDocument, prompt_id
         .map(|prompt| prompt.content.clone()).ok_or_else(|| "提示词不存在".into())
 }
 
+// 百炼转写/规整的官方地址与密钥由业务设置托管，不随任务参数传递。
+// start_chat 以空 base_url + 空 api_key 识别内置百炼规整路由，密钥由 chat 层重新加载；
+// 这里只确认已配置密钥，避免把密钥放进 ApiParams 导致路由被误判为自定义服务商。
+pub(crate) fn qwen_task_params(
+    polish: bool,
+    configured_key: &crate::config_store::SecretString,
+    hints: &[String],
+) -> Result<ApiParams, String> {
+    if configured_key.expose().trim().is_empty() {
+        return Err("请先配置百炼 API Key".into());
+    }
+    Ok(ApiParams {
+        base_url: String::new(),
+        api_key: crate::config_store::SecretString::default(),
+        model: if polish { provider::BAILIAN_QWEN } else { FLASH }.into(),
+        language: Some("auto".into()),
+        language_hints: hints.to_vec(),
+    })
+}
+
 async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, language: &str, language_hints: &[String]) -> Result<ApiParams, String> {
     let runtime = app.config.runtime_settings();
-    let cfg = runtime.config;
-    let business = runtime.business;
-    let credentials = runtime.credentials;
+    parameters_from_runtime(&runtime, polish, resume, language, language_hints)
+}
+
+fn parameters_from_runtime(
+    runtime: &crate::config_store::RuntimeSettings,
+    polish: bool,
+    resume: Option<&str>,
+    language: &str,
+    language_hints: &[String],
+) -> Result<ApiParams, String> {
+    let cfg = &runtime.config;
+    let business = &runtime.business;
+    let credentials = &runtime.credentials;
     let provider_id = if polish { &cfg.polish_provider } else { &cfg.asr_provider };
     let qwen = if polish { provider_id == provider::BAILIAN } else { resume.map_or(business.provider == "qwen", |model| model == FLASH) };
     if qwen {
@@ -370,12 +400,7 @@ async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, lan
             options.validate()?;
         }
         let api_key = credentials.qwen_key().cloned().unwrap_or_default();
-        if api_key.expose().trim().is_empty() { return Err("请先配置百炼 API Key".into()); }
-        return Ok(ApiParams {
-            base_url: String::new(), api_key,
-            model: if polish { provider::BAILIAN_QWEN } else { FLASH }.into(), language: Some("auto".into()),
-            language_hints: hints.to_vec(),
-        });
+        return qwen_task_params(polish, &api_key, hints);
     }
     if !polish && !language_hints.is_empty() { return Err("当前转写模型不支持语种提示".into()); }
     let (provider_name, base_url, api_key) = if let Some(provider) = cfg.custom_providers.iter().find(|provider| polish && provider_id.strip_prefix("custom_") == Some(provider.id.as_str())) {
@@ -390,7 +415,7 @@ async fn parameters(app: &Arc<AppState>, polish: bool, resume: Option<&str>, lan
     }
     Ok(ApiParams {
         base_url, api_key,
-        model: if polish { cfg.polish_model } else { cfg.transcription_model },
+        model: if polish { cfg.polish_model.clone() } else { cfg.transcription_model.clone() },
         language: Some(if polish || language.trim().is_empty() { "auto" } else { language }.to_owned()),
         language_hints: Vec::new(),
     })

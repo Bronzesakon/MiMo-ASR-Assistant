@@ -144,6 +144,14 @@ fn empty_hint(status: TaskStatus) -> &'static str {
     }
 }
 
+fn empty_text(loading: bool) -> &'static str {
+    if loading {
+        "正在加载转写结果…"
+    } else {
+        "转写结果将在此显示"
+    }
+}
+
 fn with_opacity(color: Color32, opacity: f32) -> Color32 {
     let alpha = (color.a() as f32 * opacity.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
@@ -179,7 +187,13 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn show(&mut self, ui: &mut egui::Ui, record: Option<&TaskDetail>, pending: bool) -> Vec<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        record: Option<&TaskDetail>,
+        pending: bool,
+        loading: bool,
+    ) -> Vec<Action> {
         let _ = pending;
         let palette = design::current_palette(ui);
         let available = ui.available_size();
@@ -189,13 +203,13 @@ impl Workspace {
             if let Some(record) = record.filter(|record| !record.summary.id.is_empty()) {
                 self.show_record(ui, area, record, palette);
             } else {
-                self.show_empty(ui, area, palette);
+                self.show_empty(ui, area, palette, loading);
             }
         });
         Vec::new()
     }
 
-    fn show_empty(&mut self, ui: &mut egui::Ui, area: Rect, palette: Palette) {
+    fn show_empty(&mut self, ui: &mut egui::Ui, area: Rect, palette: Palette, loading: bool) {
         if !self.file.is_empty() {
             self.file.clear();
             self.original = TextPane::default();
@@ -222,7 +236,7 @@ impl Workspace {
         ui.painter().text(
             Pos2::new(center.x, top + 32.0 + 12.0 + 8.0),
             Align2::CENTER_CENTER,
-            "转写结果将在此显示",
+            empty_text(loading),
             FontId::proportional(13.0),
             text_color,
         );
@@ -555,6 +569,35 @@ mod tests {
     }
 
     #[test]
+    fn empty_state_distinguishes_loading_from_no_selection() {
+        assert_eq!(empty_text(true), "正在加载转写结果…");
+        assert_eq!(empty_text(false), "转写结果将在此显示");
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(workspace.show(ui, None, false, true).is_empty());
+            },
+        );
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                texts.push(text.galley.text().to_owned());
+            }
+        }
+        assert!(texts.iter().any(|text| text == "正在加载转写结果…"));
+        assert!(!texts.iter().any(|text| text == "转写结果将在此显示"));
+        output.textures_delta.clear();
+    }
+
+    #[test]
     fn workspace_fits_960_and_wide_windows() {
         let ctx = egui::Context::default();
         let mut workspace = Workspace::default();
@@ -573,7 +616,7 @@ mod tests {
             for _ in 0..2 {
                 let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))), ..Default::default() }, |ui| {
                     let bounds = ui.max_rect();
-                    assert!(workspace.show(ui, Some(&record), false).is_empty());
+                    assert!(workspace.show(ui, Some(&record), false, false).is_empty());
                     assert!(ui.min_rect().right() <= bounds.right() + 1.0, "horizontal overflow at {width}");
                 });
                 output.textures_delta.clear();

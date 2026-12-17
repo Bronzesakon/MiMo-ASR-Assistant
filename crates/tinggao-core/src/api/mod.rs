@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 
 use crate::cancel::CancelToken;
 
-/// 统一重试次数（B-07：分片与 chat 两处统一为 3 次尝试）
+/// 普通临时错误（非 429 限流）的最大尝试次数（分片与 chat 共用）。
+/// 429 限流不设尝试次数上限，按退避自动重试直到成功、取消或切换配置。
 const MAX_ATTEMPTS: u32 = 3;
 /// 退避基数（秒）：2s/4s/8s 指数增长
 const BACKOFF_BASE_SECS: u64 = 2;
@@ -144,6 +145,10 @@ pub enum ApiError {
     Io(#[from] std::io::Error),
     #[error("任务已取消")]
     Cancelled,
+    /// 转写任务在重试退避或下一次尝试前收到暂停请求：由转写循环保存断点，
+    /// 不视为失败，也不清理临时切片。
+    #[error("任务已暂停")]
+    Paused,
     /// 流式传输中途失败且已有部分内容发射到前端。
     /// 重试会让服务端从头重发，前端 += 追加将造成文本重复，
     /// 因此该错误被改写为不可重试（快速失败）。
@@ -172,10 +177,17 @@ impl ApiError {
             ApiError::Config(_)
             | ApiError::Io(_)
             | ApiError::Cancelled
+            | ApiError::Paused
             | ApiError::PartialStream
             | ApiError::UnexpectedEof
             | ApiError::InvalidPolishResponse => false,
         }
+    }
+
+    /// HTTP 429 限流：默认无限次自动重试，不消耗普通临时错误的 3 次尝试预算。
+    /// 额度/欠费等不可恢复错误已在构造时转为 `Config`，不会命中此判断。
+    pub fn is_rate_limit(&self) -> bool {
+        matches!(self, ApiError::HttpStatus { status: 429, .. })
     }
 
     /// 429 限流响应携带的 Retry-After 秒数
@@ -188,6 +200,10 @@ impl ApiError {
 
     pub fn is_cancelled(&self) -> bool {
         matches!(self, ApiError::Cancelled)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        matches!(self, ApiError::Paused)
     }
 }
 
@@ -279,8 +295,37 @@ pub(crate) fn provider_error_detail(
     if parts.is_empty() { String::new() } else { format!(" [{}]", parts.join("; ")) }
 }
 
+/// 额度不足/欠费类错误码：不可恢复，不参与 429 无限重试。
+/// 限流类错误码（如 Throttling.RateQuota）不匹配此列表，仍按 429 自动重试。
+pub(crate) fn is_quota_error_code(code: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    [
+        "quotaexhausted",
+        "insufficientquota",
+        "insufficient_quota",
+        "quota.exhausted",
+        "allocationquota",
+        "arrearage",
+        "balance",
+        "overdue",
+        "freequota",
+        "outofquota",
+        "quotaexceeded",
+    ]
+    .iter()
+    .any(|token| code.contains(token))
+}
+
+fn quota_config_error(json: Option<&serde_json::Value>, detail: &str) -> Option<ApiError> {
+    let code = json.and_then(|value| provider_error_fields(value).0)?;
+    is_quota_error_code(code).then(|| {
+        ApiError::Config(format!("服务商额度不足或账户欠费，请检查额度及账单{detail}"))
+    })
+}
+
 /// 非成功响应统一构造结构化 HttpStatus 错误：
 /// 429 时读取 Retry-After（秒数）供退避使用；有限读取错误正文并提取脱敏后的 code/message/request_id。
+/// 额度不足/欠费类错误码转为不可重试的 Config，避免被 429 无限重试循环吞掉。
 async fn status_error(response: reqwest::Response, secret: Option<&str>) -> ApiError {
     let status = response.status();
     let retry_after = if status.as_u16() == 429 {
@@ -296,6 +341,9 @@ async fn status_error(response: reqwest::Response, secret: Option<&str>) -> ApiE
     let body = crate::endpoint::read_body_limited(response, HTTP_STATUS_BODY_LIMIT as u64).await.ok();
     let json = body.as_deref().and_then(provider_error_json);
     let detail = provider_error_detail(json.as_ref(), body.as_deref(), secret);
+    if let Some(error) = quota_config_error(json.as_ref(), &detail) {
+        return error;
+    }
     ApiError::HttpStatus {
         status: status.as_u16(),
         safe_message: "服务商返回错误",
@@ -319,16 +367,33 @@ fn jitter_ms() -> u64 {
 }
 
 /// B-07 退避策略：attempt 为已完成尝试次数（1-based）。
-/// 429 优先采用 Retry-After；否则 2s/4s/8s 指数退避 + 0~500ms 抖动。
+/// 普通临时错误退避：429 优先采用 Retry-After；否则 2s/4s/8s 指数退避 + 0~500ms 抖动。
 fn retry_sleep_duration(err: &ApiError, attempt: u32) -> std::time::Duration {
     if let Some(secs) = err.retry_after_secs() {
         if secs > 0 {
-            return std::time::Duration::from_secs(secs);
+            return std::time::Duration::from_secs(secs.min(RETRY_AFTER_CAP_SECS));
         }
     }
     let shift = (attempt.saturating_sub(1)).min(6);
     let base = BACKOFF_BASE_SECS.saturating_mul(1u64 << shift);
     std::time::Duration::from_millis(base * 1000 + jitter_ms())
+}
+
+/// 429 限流自动重试的退避：优先 Retry-After（1–60s），否则按
+/// 2s/4s/8s/16s/32s/60s 递增并封顶，附加 0~500ms 抖动避免并发任务同步重试。
+pub(crate) fn rate_limit_sleep_duration(err: &ApiError, retry_number: u32) -> std::time::Duration {
+    if let Some(secs) = err.retry_after_secs().filter(|secs| *secs > 0) {
+        return std::time::Duration::from_secs(secs.min(RETRY_AFTER_CAP_SECS));
+    }
+    let shift = retry_number.saturating_sub(1).min(5);
+    let base = BACKOFF_BASE_SECS
+        .saturating_mul(1u64 << shift)
+        .min(RETRY_AFTER_CAP_SECS);
+    let limited_ms = base
+        .saturating_mul(1000)
+        .saturating_add(jitter_ms())
+        .min(RETRY_AFTER_CAP_SECS.saturating_mul(1000));
+    std::time::Duration::from_millis(limited_ms)
 }
 
 /// 事件发射器 trait
@@ -589,72 +654,133 @@ async fn stream_chat(req: &ChatRequest<'_>) -> Result<(), ApiError> {
 // 重试包装器（供命令层调用，统一重试策略）
 // ============================================================
 
-/// 退避等待（B-07/B-08）：等待期间纳入 select，取消即时打断并返回 Cancelled。
-async fn backoff_sleep(err: &ApiError, attempt: u32, cancel: &CancelToken) -> Result<(), ApiError> {
-    let duration = retry_sleep_duration(err, attempt);
-    tokio::select! {
-        _ = tokio::time::sleep(duration) => Ok(()),
-        _ = cancel.cancelled() => Err(ApiError::Cancelled),
+/// 重试循环是否收到转写暂停请求（仅转写任务传入，chat 规整传 None）。
+pub(crate) fn pause_requested(pause: Option<&AtomicBool>) -> bool {
+    pause.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// 等待暂停信号：每 50ms 检查一次标志；未传入暂停信号时永不就绪。
+/// 仅用于与退避/RPM 等待 select；在途 HTTP 请求会让其自然完成，避免半片文本重复。
+pub(crate) async fn wait_for_pause(pause: Option<&AtomicBool>) {
+    match pause {
+        Some(flag) => loop {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if flag.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+        },
+        None => std::future::pending().await,
     }
 }
 
-/// 每次真实请求前的限流准备（B-07 记账修正 + B-08 可取消）
+/// 可取消/可暂停等待：取消返回 Cancelled，暂停返回 Paused，均即时打断长退避。
+pub(crate) async fn wait_with_cancel(
+    duration: std::time::Duration,
+    cancel: &CancelToken,
+    pause: Option<&AtomicBool>,
+) -> Result<(), ApiError> {
+    if pause_requested(pause) {
+        return Err(ApiError::Paused);
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(ApiError::Cancelled),
+        _ = wait_for_pause(pause) => Err(ApiError::Paused),
+        _ = tokio::time::sleep(duration) => Ok(()),
+    }
+}
+
+/// 退避等待（B-07/B-08）：等待期间纳入 select，取消/暂停即时打断。
+async fn backoff_sleep(
+    err: &ApiError,
+    attempt: u32,
+    cancel: &CancelToken,
+    pause: Option<&AtomicBool>,
+) -> Result<(), ApiError> {
+    wait_with_cancel(retry_sleep_duration(err, attempt), cancel, pause).await
+}
+
+/// 每次真实请求前的限流准备（B-07 记账修正 + B-08 可取消，等待期间可暂停）
 async fn prepare_request_slot(
     limiter: Option<&crate::rate_limiter::RateLimiter>,
     cancel: &CancelToken,
+    pause: Option<&AtomicBool>,
 ) -> Result<(), ApiError> {
+    if pause_requested(pause) {
+        return Err(ApiError::Paused);
+    }
     if let Some(limiter) = limiter {
-        limiter
-            .wait_rpm_slot(cancel)
-            .await
-            .map_err(|_| ApiError::Cancelled)?;
+        let wait = limiter.wait_rpm_slot(cancel);
+        tokio::select! {
+            biased;
+            _ = wait_for_pause(pause) => return Err(ApiError::Paused),
+            result = wait => result.map_err(|_| ApiError::Cancelled)?,
+        }
     }
     Ok(())
 }
 
-/// 重试内核（B-07）：统一的重试分级/退避/取消/记账循环，
+/// 重试内核（B-07）：统一的重试分级/退避/取消/暂停/记账循环，
 /// 分片与 chat 两条路径共用；`attempt_fn` 为一次完整尝试。
 /// 语义：重试意味着整个请求从头重发；因此流式路径在已发射过任何
 /// 内容 chunk 后必须把错误改写为不可重试的 `ApiError::PartialStream`，
 /// 否则服务端重发 + 前端追加会造成文本重复。
+/// 暂停只中断退避/RPM 等待并阻止下一次尝试，不打断在途请求。
 /// 单测可直接注入返回指定错误的闭包验证重试策略。
 async fn retry_stream<F, Fut>(
     mut attempt_fn: F,
     cancel: &CancelToken,
     limiter: Option<&crate::rate_limiter::RateLimiter>,
+    pause: Option<&AtomicBool>,
     context: &str,
 ) -> Result<(), ApiError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), ApiError>>,
 {
-    let mut last_error = None;
-    for attempt in 1..=MAX_ATTEMPTS {
+    let mut transient_attempts = 0u32;
+    let mut rate_limit_retries = 0u32;
+    loop {
         if cancel.is_cancelled() {
             return Err(ApiError::Cancelled);
         }
-        prepare_request_slot(limiter, cancel).await?;
+        if pause_requested(pause) {
+            return Err(ApiError::Paused);
+        }
+        prepare_request_slot(limiter, cancel, pause).await?;
         match attempt_fn().await {
             Ok(()) => return Ok(()),
             Err(e) => {
-                if e.is_cancelled() {
+                if e.is_cancelled() || e.is_paused() {
                     return Err(e);
                 }
-                crate::warn!("{} 尝试 {} 失败: {}", context, attempt, e);
-                let retryable = e.is_retryable() && attempt < MAX_ATTEMPTS;
-                last_error = Some(e);
-                if !retryable {
-                    break;
+                if e.is_rate_limit() {
+                    rate_limit_retries = rate_limit_retries.saturating_add(1);
+                    let delay = rate_limit_sleep_duration(&e, rate_limit_retries);
+                    crate::warn!(
+                        "{} 触发 429 限流，{} 毫秒后自动重试（第 {} 次）: {}",
+                        context,
+                        delay.as_millis(),
+                        rate_limit_retries,
+                        e
+                    );
+                    wait_with_cancel(delay, cancel, pause).await?;
+                    continue;
                 }
-                backoff_sleep(last_error.as_ref().unwrap(), attempt, cancel).await?;
+                transient_attempts = transient_attempts.saturating_add(1);
+                crate::warn!("{} 尝试 {} 失败: {}", context, transient_attempts, e);
+                if !e.is_retryable() || transient_attempts >= MAX_ATTEMPTS {
+                    return Err(e);
+                }
+                backoff_sleep(&e, transient_attempts, cancel, pause).await?;
             }
         }
     }
-    Err(last_error.unwrap())
 }
 
-/// 流式 ASR 转写（含重试：B-07 统一为最多 3 次尝试，按错误分级重试，
-/// 2s/4s 指数退避 + 0~500ms 抖动，429 优先用 Retry-After；
+/// 流式 ASR 转写（普通临时错误最多 3 次尝试，按错误分级重试，
+/// 2s/4s 指数退避 + 0~500ms 抖动；429 限流默认无尝试次数上限自动重试，
+/// 优先用 Retry-After 否则递增退避并封顶 60s，可被取消或转写暂停即时打断等待；
 /// 每次真实请求前重新做 RPM 记账）
 pub async fn transcribe_with_retry(
     audio_data_url: &str,
@@ -662,11 +788,13 @@ pub async fn transcribe_with_retry(
     emitter: &impl Emitter,
     cancel: &CancelToken,
     limiter: Option<&crate::rate_limiter::RateLimiter>,
+    pause: Option<&AtomicBool>,
 ) -> Result<(), ApiError> {
     retry_stream(
         || stream_transcription(audio_data_url, config, emitter, cancel),
         cancel,
         limiter,
+        pause,
         "分片",
     )
     .await
@@ -698,6 +826,7 @@ pub async fn chat_with_retry(req: ChatRequest<'_>) -> Result<(), ApiError> {
         },
         req.cancel,
         req.limiter,
+        None,
         "chat",
     )
     .await
@@ -1847,6 +1976,10 @@ mod tests {
     #[test]
     fn api_error_display_texts_are_safe() {
         // HTTP 错误只向调用方显示状态码和静态安全说明
+        assert_eq!(ApiError::Paused.to_string(), "任务已暂停");
+        assert!(!ApiError::Paused.is_retryable());
+        assert!(!ApiError::Paused.is_rate_limit());
+        assert!(!ApiError::Paused.is_cancelled());
         assert_eq!(ApiError::Config("k".to_string()).to_string(), "配置错误: k");
         assert_eq!(ApiError::Http("h".to_string()).to_string(), "HTTP 错误: h");
         assert_eq!(http_status(401, None).to_string(), "HTTP 错误: 401: 服务商返回错误");
@@ -1891,6 +2024,115 @@ mod tests {
         // retry_after=0 回退指数退避
         let d = retry_sleep_duration(&http_status(429, Some(0)), 1);
         assert!(d.as_millis() >= 2000);
+        assert_eq!(
+            rate_limit_sleep_duration(&http_status(429, Some(999)), 1),
+            std::time::Duration::from_secs(RETRY_AFTER_CAP_SECS)
+        );
+        let capped = rate_limit_sleep_duration(&http_status(429, None), 100);
+        assert_eq!(capped, std::time::Duration::from_secs(RETRY_AFTER_CAP_SECS));
+        let first = rate_limit_sleep_duration(&http_status(429, None), 1);
+        assert!(first >= std::time::Duration::from_secs(2));
+        assert!(first <= std::time::Duration::from_millis(2500));
+    }
+
+    /// 429 限流：不限制尝试次数，连续多次 429 后成功仍继续重试
+    #[tokio::test(start_paused = true)]
+    async fn retry_loop_429_retries_without_attempt_cap() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c2 = calls.clone();
+        let token = CancelToken::new();
+        let r = retry_stream(
+            move || {
+                let c = c2.clone();
+                async move {
+                    let attempt = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if attempt < 10 {
+                        Err(http_status(429, None))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            &token,
+            None,
+            None,
+            "test",
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            11,
+            "429 不应受 3 次尝试上限约束"
+        );
+    }
+
+    /// 429 无限重试等待期间收到暂停：立即返回 Paused，不再发起下一轮请求
+    #[tokio::test]
+    async fn retry_loop_429_wait_interrupted_by_pause() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c2 = calls.clone();
+        let token = CancelToken::new();
+        let pause = std::sync::Arc::new(AtomicBool::new(false));
+        let setter = pause.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            setter.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let start = std::time::Instant::now();
+        let r = retry_stream(
+            move || {
+                let c = c2.clone();
+                async move {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err(http_status(429, Some(30)))
+                }
+            },
+            &token,
+            None,
+            Some(pause.as_ref()),
+            "test",
+        )
+        .await;
+        assert!(matches!(r, Err(ApiError::Paused)));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "暂停后不得再发起下一次尝试"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "暂停必须打断 30s 退避"
+        );
+    }
+
+    /// 429 额度/欠费类错误码不可恢复；限流类码（如 Throttling.RateQuota）仍保持自动重试
+    #[test]
+    fn quota_codes_become_config_errors_but_rate_quota_stays_retryable() {
+        let quota = provider_error_json(
+            r#"{"error":{"code":"AllocationQuota.FreeTierOnly","message":"free tier exhausted","request_id":"r1"}}"#,
+        )
+        .expect("quota json");
+        let detail = provider_error_detail(Some(&quota), None, Some("sk-secret"));
+        let err = quota_config_error(Some(&quota), &detail).expect("额度错误应转为配置错误");
+        assert!(matches!(err, ApiError::Config(_)));
+        assert!(!err.is_retryable());
+        assert!(!err.is_rate_limit());
+        assert!(!err.to_string().contains("sk-secret"));
+
+        for code in ["Arrearage", "InsufficientQuota", "Throttling.AllocationQuota"] {
+            assert!(is_quota_error_code(code), "{code} 应判定为额度/欠费错误");
+        }
+        let rate = provider_error_json(
+            r#"{"code":"Throttling.RateQuota","message":"Requests rate limit exceeded"}"#,
+        )
+        .expect("rate json");
+        let detail = provider_error_detail(Some(&rate), None, None);
+        assert!(
+            quota_config_error(Some(&rate), &detail).is_none(),
+            "Throttling.RateQuota 必须继续走 429 自动重试"
+        );
+        assert!(!is_quota_error_code("Throttling.RateQuota"));
     }
 
     /// mock 401：不可重试，快速失败（验收标准：不重试）
@@ -1908,6 +2150,7 @@ mod tests {
                 }
             },
             &token,
+            None,
             None,
             "test",
         )
@@ -1935,6 +2178,7 @@ mod tests {
                 }
             },
             &token,
+            None,
             None,
             "test",
         )
@@ -1967,6 +2211,7 @@ mod tests {
             },
             &token,
             None,
+            None,
             "test",
         )
         .await;
@@ -1987,7 +2232,7 @@ mod tests {
         });
         let err = http_status(429, Some(30)); // 30s 退避
         let start = std::time::Instant::now();
-        let r = backoff_sleep(&err, 1, &token).await;
+        let r = backoff_sleep(&err, 1, &token, None).await;
         assert!(matches!(r, Err(ApiError::Cancelled)));
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
@@ -2063,6 +2308,7 @@ mod tests {
                 }
             },
             &token,
+            None,
             None,
             "test",
         )

@@ -15,6 +15,7 @@ use tinggao_core::{
     TaskDetail, TaskStatus, TaskSummary,
 };
 use std::{
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -31,15 +32,120 @@ enum ToastKind {
 }
 
 enum Message {
-    Snapshot(String, Vec<TaskSummary>, QueueSnapshot, Option<Box<TaskDetail>>),
+    Snapshot(
+        u64,
+        String,
+        Vec<TaskSummary>,
+        QueueSnapshot,
+        Option<Box<TaskDetail>>,
+    ),
     Finished(Option<(String, ToastKind)>),
     Failed(String),
     Info(String),
-    RefreshFailed(String),
+    RefreshFailed(u64, String),
     Selected(String),
     SettingsReady(Box<preferences::Preferences>),
     SettingsFailed(String),
     OpenSettingsProvider(String),
+}
+
+#[derive(Default)]
+struct RefreshState {
+    active: bool,
+    generation: u64,
+}
+
+impl RefreshState {
+    fn is_active(&self) -> bool {
+        self.active
+    }
+
+    fn start(&mut self) -> u64 {
+        self.active = true;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn invalidate(&mut self) {
+        self.active = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn accept(&mut self, generation: u64) -> bool {
+        if self.active && self.generation == generation {
+            self.active = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+const RECORD_CACHE_LIMIT: usize = 4;
+
+/// Keeps recently displayed details so switching back to an already viewed
+/// file can render immediately even while the next snapshot is in flight.
+#[derive(Default)]
+struct RecordCache {
+    records: HashMap<String, TaskDetail>,
+    order: VecDeque<String>,
+}
+
+impl RecordCache {
+    fn get(&self, id: &str) -> Option<&TaskDetail> {
+        self.records.get(id)
+    }
+
+    fn insert(&mut self, record: TaskDetail) {
+        let id = record.summary.id.clone();
+        if id.is_empty() {
+            return;
+        }
+        self.records.insert(id.clone(), record);
+        self.order.retain(|item| item != &id);
+        self.order.push_back(id);
+        while self.order.len() > RECORD_CACHE_LIMIT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.records.remove(&oldest);
+            }
+        }
+    }
+
+    fn retain_present(&mut self, files: &[TaskSummary]) {
+        self.order.retain(|id| files.iter().any(|file| &file.id == id));
+        self.records.retain(|id, _| files.iter().any(|file| &file.id == id));
+    }
+}
+
+/// Merges an accepted snapshot into the selection state. Returns false when
+/// the snapshot belongs to an older selection; callers then retry instead of
+/// overwriting the current view.
+fn merge_snapshot(
+    selected: &mut String,
+    files: &mut Vec<TaskSummary>,
+    records: &mut RecordCache,
+    requested: &str,
+    rows: Vec<TaskSummary>,
+    detail: Option<TaskDetail>,
+) -> bool {
+    if requested != selected.as_str() {
+        return false;
+    }
+    *files = rows;
+    if let Some(detail) = detail {
+        let detail_id = detail.summary.id.clone();
+        if !detail_id.is_empty() {
+            records.insert(detail);
+        }
+        if selected.is_empty() || !files.iter().any(|file| file.id == *selected) {
+            *selected = detail_id;
+        }
+    }
+    if selected.is_empty() || !files.iter().any(|file| file.id == *selected) {
+        *selected = files.first().map(|file| file.id.clone()).unwrap_or_default();
+    }
+    records.retain_present(files);
+    true
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -79,12 +185,12 @@ pub struct App {
     selected: String,
     files: Vec<TaskSummary>,
     queue: QueueSnapshot,
-    record: Option<TaskDetail>,
+    records: RecordCache,
     notice: String,
     notice_kind: ToastKind,
     notice_start: f64,
     notice_until: f64,
-    refreshing: bool,
+    refresh: RefreshState,
     refresh_pending: Arc<AtomicBool>,
     next_refresh: Instant,
     settings: Option<preferences::Preferences>,
@@ -276,12 +382,12 @@ impl App {
                 running: Vec::new(),
                 queued: Vec::new(),
             },
-            record: None,
+            records: RecordCache::default(),
             notice: String::new(),
             notice_kind: ToastKind::Info,
             notice_start: 0.0,
             notice_until: 0.0,
-            refreshing: false,
+            refresh: RefreshState::default(),
             refresh_pending,
             next_refresh: Instant::now(),
             settings: None,
@@ -377,23 +483,16 @@ impl App {
     fn export_record(
         &mut self,
         ctx: &egui::Context,
-        record: TaskDetail,
-        format: &'static str,
-        field: &'static str,
+        content: String,
+        suggested: String,
+        kind: fs::ExportFormat,
     ) {
-        match export_payload(&record, format, field) {
-            Ok((content, suggested, kind)) => {
-                self.pending = true;
-                let core = self.core.clone();
-                self.submit(ctx, async move {
-                    let path = fs::export_file(core, content, suggested, kind).await?;
-                    Ok(Message::Finished(path.map(|_| ("已导出".to_owned(), ToastKind::Success))))
-                });
-            }
-            Err(error) => {
-                self.submit(ctx, async move { Err::<Message, String>(error) });
-            }
-        }
+        self.pending = true;
+        let core = self.core.clone();
+        self.submit(ctx, async move {
+            let path = fs::export_file(core, content, suggested, kind).await?;
+            Ok(Message::Finished(path.map(|_| ("已导出".to_owned(), ToastKind::Success))))
+        });
     }
 
     fn export_by_id(
@@ -416,7 +515,7 @@ impl App {
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
-        if self.refreshing || !self.refresh_pending.load(Ordering::Acquire) {
+        if self.refresh.is_active() || !self.refresh_pending.load(Ordering::Acquire) {
             return;
         }
         if let Some(delay) = self.next_refresh.checked_duration_since(Instant::now()) {
@@ -424,7 +523,7 @@ impl App {
             return;
         }
         self.refresh_pending.store(false, Ordering::Release);
-        self.refreshing = true;
+        let generation = self.refresh.start();
         let core = self.core.clone();
         let id = self.selected.clone();
         self.submit(ctx, async move {
@@ -445,11 +544,31 @@ impl App {
                     },
                     None => None,
                 };
-                Ok(Message::Snapshot(id, rows, queue, detail.map(Box::new)))
+                Ok(Message::Snapshot(
+                    generation,
+                    id,
+                    rows,
+                    queue,
+                    detail.map(Box::new),
+                ))
             }
             .await;
-            Ok(result.unwrap_or_else(Message::RefreshFailed))
+            Ok(match result {
+                Ok(message) => message,
+                Err(error) => Message::RefreshFailed(generation, error),
+            })
         });
+    }
+
+    fn select(&mut self, ctx: &egui::Context, id: String) {
+        self.selected = id;
+        self.settings_open = false;
+        // A response from an older selection must not overwrite the new view;
+        // invalidate it and let the next refresh start immediately.
+        self.refresh.invalidate();
+        self.refresh_pending.store(true, Ordering::Release);
+        self.next_refresh = Instant::now();
+        ctx.request_repaint();
     }
 
     fn open_language_dialog(&mut self, ctx: &egui::Context, id: &str) {
@@ -655,12 +774,7 @@ impl App {
         for action in actions {
             match action {
                 ListAction::Select(id) => {
-                    self.selected = id;
-                    self.record = None;
-                    self.settings_open = false;
-                    self.refresh_pending.store(true, Ordering::Release);
-                    self.next_refresh = Instant::now();
-                    ctx.request_repaint();
+                    self.select(ctx, id);
                 }
                 ListAction::Remove(id) => {
                     if rfd::MessageDialog::new()
@@ -758,8 +872,18 @@ impl App {
                     },
                 ),
                 WorkspaceAction::Export(format, field) => {
-                    if let Some(record) = self.record.clone() {
-                        self.export_record(ctx, record, format, field);
+                    let payload = self
+                        .records
+                        .get(&self.selected)
+                        .map(|record| export_payload(record, format, field));
+                    match payload {
+                        Some(Ok((content, suggested, kind))) => {
+                            self.export_record(ctx, content, suggested, kind);
+                        }
+                        Some(Err(error)) => {
+                            self.submit(ctx, async move { Err::<Message, String>(error) });
+                        }
+                        None => {}
                     }
                 }
                 WorkspaceAction::Remove => {
@@ -830,31 +954,23 @@ impl eframe::App for App {
         }
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Message::Snapshot(requested, files, queue, record) => {
-                    self.refreshing = false;
-                    if requested != self.selected {
+                Message::Snapshot(generation, requested, files, queue, record) => {
+                    if !self.refresh.accept(generation) {
+                        continue;
+                    }
+                    if !merge_snapshot(
+                        &mut self.selected,
+                        &mut self.files,
+                        &mut self.records,
+                        &requested,
+                        files,
+                        record.map(|detail| *detail),
+                    ) {
                         self.refresh_pending.store(true, Ordering::Release);
                         self.next_refresh = Instant::now();
                         continue;
                     }
-                    self.files = files;
                     self.queue = queue;
-                    if self.selected.is_empty()
-                        || !self.files.iter().any(|f| f.id == self.selected)
-                    {
-                        self.selected = record
-                            .as_ref()
-                            .map(|r| r.summary.id.clone())
-                            .unwrap_or_default();
-                    }
-                    if record
-                        .as_ref()
-                        .is_some_and(|r| r.summary.id == self.selected)
-                    {
-                        self.record = record.map(|r| *r);
-                    } else if self.selected.is_empty() {
-                        self.record = None;
-                    }
                     self.next_refresh = Instant::now() + Duration::from_millis(250);
                 }
                 Message::Finished(toast) => {
@@ -875,20 +991,17 @@ impl eframe::App for App {
                 Message::Info(text) => {
                     self.set_toast(ctx, text, ToastKind::Info);
                 }
-                Message::RefreshFailed(error) => {
-                    self.refreshing = false;
+                Message::RefreshFailed(generation, error) => {
+                    if !self.refresh.accept(generation) {
+                        continue;
+                    }
                     self.set_toast(ctx, error, ToastKind::Error);
                     self.refresh_pending.store(true, Ordering::Release);
                     self.next_refresh = Instant::now() + Duration::from_secs(1);
                 }
                 Message::Selected(id) => {
-                    self.selected = id;
-                    self.record = None;
-                    self.settings_open = false;
                     self.pending = false;
-                    self.refresh_pending.store(true, Ordering::Release);
-                    self.next_refresh = Instant::now();
-                    ctx.request_repaint();
+                    self.select(ctx, id);
                 }
                 Message::SettingsReady(mut settings) => {
                     self.settings_loading = false;
@@ -935,8 +1048,8 @@ impl eframe::App for App {
 
         // Toolbar: 48px surface, bottom border, import on the left, selected file centered.
         let current_summary = self
-            .record
-            .as_ref()
+            .records
+            .get(&self.selected)
             .map(|r| &r.summary)
             .or_else(|| self.files.iter().find(|f| f.id == self.selected));
         let current_name = current_summary
@@ -1123,7 +1236,9 @@ impl eframe::App for App {
                         self.open_settings(&ctx, None);
                     }
                 } else {
-                    let actions = self.workspace.show(ui, self.record.as_ref(), self.pending);
+                    let record = self.records.get(&self.selected);
+                    let loading = record.is_none() && !self.selected.is_empty();
+                    let actions = self.workspace.show(ui, record, self.pending, loading);
                     self.handle_workspace(&ctx, actions);
                 }
             });
@@ -1136,11 +1251,135 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tinggao_core::TaskSource;
+
+    fn summary(id: &str) -> TaskSummary {
+        TaskSummary {
+            id: id.into(),
+            name: Some(format!("{id}.m4a")),
+            filename: Some(format!("{id}.m4a")),
+            source: TaskSource::Mcp,
+            status: Some(TaskStatus::Completed),
+            progress: Some(100),
+            polish_stage: None,
+            error: None,
+            model: "qwen-audio-3.1-asr-flash".into(),
+            duration_ms: 1000,
+            paths: Vec::new(),
+        }
+    }
+
+    fn detail(id: &str, text: &str) -> TaskDetail {
+        TaskDetail {
+            summary: summary(id),
+            text: Some(text.into()),
+            polished_text: Some(String::new()),
+            parameters: Default::default(),
+            usage: Default::default(),
+            chunks: Vec::new(),
+            speakers: Vec::new(),
+            output_dir: None,
+            queued_operation: None,
+        }
+    }
 
     #[test]
     fn every_qwen_language_has_a_display_label() {
         for code in tinggao_core::QWEN_LANGUAGES {
             assert_ne!(language_label(code), "其他语言", "{code}");
         }
+    }
+
+    #[test]
+    fn stale_refresh_responses_are_ignored_after_selection_invalidation() {
+        let mut refresh = RefreshState::default();
+        let first = refresh.start();
+        assert!(refresh.is_active());
+        refresh.invalidate();
+        assert!(!refresh.is_active());
+        let second = refresh.start();
+        assert!(!refresh.accept(first));
+        assert!(refresh.is_active());
+        assert!(refresh.accept(second));
+        assert!(!refresh.is_active());
+        assert!(!refresh.accept(second));
+    }
+
+    #[test]
+    fn record_cache_keeps_recent_details_for_switching_back() {
+        let mut cache = RecordCache::default();
+        cache.insert(detail("a", "第二周原文"));
+        cache.insert(detail("b", "第一周原文"));
+        assert_eq!(
+            cache.get("a").and_then(|record| record.text.as_deref()),
+            Some("第二周原文")
+        );
+        assert_eq!(
+            cache.get("b").and_then(|record| record.text.as_deref()),
+            Some("第一周原文")
+        );
+        for index in 0..RECORD_CACHE_LIMIT {
+            cache.insert(detail(&format!("extra-{index}"), "临时"));
+        }
+        assert!(cache.get("a").is_none());
+        assert!(cache.get("b").is_none());
+        assert!(cache
+            .get(&format!("extra-{}", RECORD_CACHE_LIMIT - 1))
+            .is_some());
+        cache.retain_present(&[summary("extra-1"), summary("extra-3")]);
+        assert!(cache.get("extra-0").is_none());
+        assert!(cache.get("extra-1").is_some());
+        assert!(cache.get("extra-2").is_none());
+        assert!(cache.get("extra-3").is_some());
+    }
+
+    #[test]
+    fn merge_snapshot_keeps_cached_selection_and_handles_superseded_rows() {
+        let mut selected = "a".to_owned();
+        let mut files = vec![summary("a"), summary("b")];
+        let mut records = RecordCache::default();
+        records.insert(detail("a", "A 原文"));
+        records.insert(detail("b", "B 原文"));
+        assert!(files.iter().any(|file| file.id == selected));
+
+        // Selecting another file leaves the cached detail available for switching back.
+        selected = "b".to_owned();
+        assert_eq!(
+            records.get(&selected).and_then(|record| record.text.as_deref()),
+            Some("B 原文")
+        );
+        selected = "a".to_owned();
+        assert_eq!(
+            records.get(&selected).and_then(|record| record.text.as_deref()),
+            Some("A 原文")
+        );
+
+        // A response for an obsolete selection is rejected without touching state.
+        assert!(!merge_snapshot(
+            &mut selected,
+            &mut files,
+            &mut records,
+            "b",
+            vec![summary("a")],
+            Some(detail("b", "旧响应")),
+        ));
+        assert_eq!(selected, "a");
+        assert_eq!(files.len(), 2);
+
+        // A stale row list that no longer contains the selection falls back to the detail id.
+        selected = "removed".to_owned();
+        assert!(merge_snapshot(
+            &mut selected,
+            &mut files,
+            &mut records,
+            "removed",
+            vec![summary("b")],
+            Some(detail("b", "B 最新")),
+        ));
+        assert_eq!(selected, "b");
+        assert_eq!(
+            records.get("b").and_then(|record| record.text.as_deref()),
+            Some("B 最新")
+        );
     }
 }

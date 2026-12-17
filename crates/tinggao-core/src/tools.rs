@@ -103,6 +103,12 @@ fn task_command(args:&Value)->Result<Command,String>{
         _=>Err("当前任务状态不支持此操作".into()),
     }
 }
+fn polish_command(args:&Value)->Result<Command,String>{
+    Ok(Command::Polish{
+        id:args["id"].as_str().ok_or("参数无效")?.to_owned(),
+        prompt_id:args["prompt_id"].as_str().map(str::to_owned),
+    })
+}
 
 async fn confirm(h:&std::sync::Arc<AppState>,what:&'static str)->Result<(),String>{
     let app=h.clone();
@@ -230,7 +236,7 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
         "queue"=>dispatch_value(h,Command::Queue).await,
         "records"=>dispatch_value(h,Command::Records(args["id"].as_str().map(str::to_owned))).await,
         "task"=>dispatch_value(h,task_command(&args)?).await,
-        "polish"=>dispatch_value(h,Command::Polish{id:args["id"].as_str().ok_or("参数无效")?.to_owned(),prompt_id:args["prompt_id"].as_str().map(str::to_owned)}).await,
+        "polish"=>dispatch_value(h,polish_command(&args)?).await,
         "cancel_polish"=>dispatch_value(h,Command::CancelPolish{id:args["id"].as_str().ok_or("参数无效")?.to_owned()}).await,
         _=>Err("未声明的工具".into()),
     }
@@ -271,6 +277,19 @@ mod tests {
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["xx"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en","ja","ko","fr"]})).is_err());
+    }
+
+    #[test]
+    fn mcp_polish_dispatches_through_shared_queue_command() {
+        assert_eq!(
+            polish_command(&json!({"id":"mcp-1"})).unwrap(),
+            Command::Polish { id: "mcp-1".into(), prompt_id: None }
+        );
+        assert_eq!(
+            polish_command(&json!({"id":"mcp-1","prompt_id":"p1"})).unwrap(),
+            Command::Polish { id: "mcp-1".into(), prompt_id: Some("p1".into()) }
+        );
+        assert!(polish_command(&json!({})).is_err());
     }
 
     #[test]

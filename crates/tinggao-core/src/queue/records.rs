@@ -446,4 +446,23 @@ mod typed_tests {
         let round: TaskRecord = serde_json::from_value(json).unwrap();
         assert_eq!(round.language_hints, Some(vec!["zh".into(), "en".into()]));
     }
+
+    #[test]
+    fn polish_failure_keeps_transcription_and_detail_identity() {
+        let mut file = TaskRecord::admitted(
+            "mcp-1".into(), TaskSource::Mcp, "a.m4a".into(), "C:/a.m4a".into(), 10, 1.5,
+            Some("C:/out".into()), None,
+        );
+        file.transcription = Some("完整转写原文".into());
+        file.transcription_word_count = Some(6);
+        file.polish_stage = Some(PolishStage::Sending);
+        file.fail(true);
+        let detail = file.detail();
+        assert_eq!(detail.summary.id, "mcp-1");
+        assert_eq!(detail.summary.status, Some(TaskStatus::Completed));
+        assert_eq!(detail.summary.polish_stage, Some(PolishStage::Failed));
+        assert_eq!(detail.text.as_deref(), Some("完整转写原文"));
+        assert!(detail.polished_text.as_deref().unwrap_or_default().is_empty());
+        assert_eq!(file.summary().id, detail.summary.id);
+    }
 }

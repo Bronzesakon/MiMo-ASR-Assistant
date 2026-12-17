@@ -87,20 +87,70 @@ async fn transient_retry_cancel_and_rpm() {
     let limiter=RateLimiter::new(1,3);
     let token=CancelToken::new();
     let mut calls=0;
-    let result=retry(&token,&limiter,|| {
+    let result=retry(&token,&limiter,None,|| {
         calls+=1;std::future::ready(if calls==3 {Ok(Transcript::default())} else {Err(ApiError::Timeout)})
     }).await;
     assert!(result.is_ok());assert_eq!(calls,3);
-    let wait=retry(&token,&limiter,|| async {panic!("重试须计入 RPM")});
+    let wait=retry(&token,&limiter,None,|| async {panic!("重试须计入 RPM")});
     tokio::pin!(wait);
     tokio::select! { _=&mut wait=>panic!(), _=tokio::time::sleep(Duration::from_millis(1))=>token.cancel() }
     assert!(matches!(wait.await,Err(ApiError::Cancelled)));
     let token=CancelToken::new();
     let other=RateLimiter::new(1,90);
-    let task=retry(&token,&other,||async {Err(ApiError::Timeout)});
+    let task=retry(&token,&other,None,||async {Err(ApiError::Timeout)});
     tokio::pin!(task);
     tokio::select! { _=&mut task=>panic!(), _=tokio::time::sleep(Duration::from_millis(1))=>token.cancel() }
     assert!(matches!(task.await,Err(ApiError::Cancelled)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_429_retries_without_attempt_cap() {
+    let limiter = RateLimiter::new(1, 1000);
+    let token = CancelToken::new();
+    let mut calls = 0u32;
+    let result = retry(&token, &limiter, None, || {
+        calls += 1;
+        std::future::ready(if calls < 12 {
+            Err(ApiError::HttpStatus {
+                status: 429,
+                safe_message: "Flash 请求频率超限",
+                detail: String::new(),
+                retry_after: None,
+            })
+        } else {
+            Ok(Transcript::default())
+        })
+    })
+    .await;
+    assert!(result.is_ok());
+    assert_eq!(calls, 12, "429 连续出现 11 次后仍应继续自动重试");
+}
+
+#[tokio::test]
+async fn rate_limit_429_wait_interrupted_by_pause() {
+    let limiter = RateLimiter::new(1, 1000);
+    let token = CancelToken::new();
+    let pause = Arc::new(AtomicBool::new(false));
+    let setter = pause.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        setter.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let mut calls = 0u32;
+    let start = std::time::Instant::now();
+    let result = retry(&token, &limiter, Some(pause.as_ref()), || {
+        calls += 1;
+        std::future::ready(Err(ApiError::HttpStatus {
+            status: 429,
+            safe_message: "Flash 请求频率超限",
+            detail: String::new(),
+            retry_after: Some(30),
+        }))
+    })
+    .await;
+    assert!(matches!(result, Err(ApiError::Paused)));
+    assert_eq!(calls, 1, "暂停后不得再发起下一次尝试");
+    assert!(start.elapsed() < Duration::from_secs(2), "暂停必须打断 30s 退避");
 }
 
 #[tokio::test]

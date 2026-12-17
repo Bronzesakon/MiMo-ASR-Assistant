@@ -198,6 +198,36 @@ fn restart_discards_unknown_credentials_and_keeps_chunk_local_speakers() {
 }
 
 #[test]
+fn qwen_task_params_leave_connection_settings_managed_by_backend() {
+    let key = crate::config_store::SecretString::new("test-key".into());
+    for (polish, model) in [(true, provider::BAILIAN_QWEN), (false, FLASH)] {
+        let params = qwen_task_params(polish, &key, &["zh".into()]).unwrap();
+        assert_eq!(params.model, model);
+        assert!(params.base_url.is_empty());
+        assert!(params.api_key.is_empty());
+        assert_eq!(params.language_hints, vec!["zh".to_string()]);
+    }
+    assert!(qwen_task_params(true, &crate::config_store::SecretString::default(), &[]).is_err());
+}
+
+#[test]
+fn configured_mcp_polish_parameters_keep_bailian_sentinel() {
+    let runtime = |key: &str| crate::config_store::RuntimeSettings {
+        config: crate::config::AppConfig::default(),
+        business: crate::config_store::BusinessSettings::default(),
+        credentials: serde_json::from_value(serde_json::json!({ "qwen_key": key })).unwrap(),
+    };
+    let params = parameters_from_runtime(&runtime("test-key"), true, None, "auto", &[]).unwrap();
+    assert_eq!(params.model, provider::BAILIAN_QWEN);
+    assert!(params.base_url.is_empty());
+    assert!(params.api_key.is_empty());
+    assert_eq!(
+        parameters_from_runtime(&runtime(""), true, None, "auto", &[]).unwrap_err(),
+        "请先配置百炼 API Key"
+    );
+}
+
+#[test]
 fn explicit_polish_prompt_is_one_off() {
     use crate::commands::prompts::{PromptDocument, PromptEntry};
     let document = PromptDocument {

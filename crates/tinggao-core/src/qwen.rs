@@ -8,7 +8,7 @@ use crate::{cancel::CancelToken, endpoint, rate_limiter::RateLimiter};
 use response::{Chunk, Transcript, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::atomic::AtomicBool, time::Duration};
 
 pub const LANGUAGES: &[&str] = &[
     "zh", "en", "ja", "ko", "vi", "th", "id", "ms", "tl", "hi", "ar", "fr", "de", "es", "pt", "ru",
@@ -135,13 +135,13 @@ impl Session {
         Ok(Self { options, url, key, result })
     }
 
-    pub async fn transcribe(&mut self, slice: &crate::audio::Slice, emitter:&impl Emitter, cancel:&CancelToken, limiter:&RateLimiter) -> Result<(),ApiError> {
+    pub async fn transcribe(&mut self, slice: &crate::audio::Slice, emitter:&impl Emitter, cancel:&CancelToken, limiter:&RateLimiter, pause:Option<&AtomicBool>) -> Result<(),ApiError> {
         if slice.index as usize != self.result.chunks.len()+1 || slice.start_ms != self.result.duration_ms.saturating_sub(u64::from(OVERLAP)*1000)
             || slice.end_ms <= self.result.duration_ms || slice.end_ms - slice.start_ms > u64::from(MAX_SECONDS)*1000 {
             return Err(ApiError::Config("Flash 切片时间或顺序异常，请重新转写".into()));
         }
         let body = self.options.request(&slice.data_url);
-        let transcript = match retry(cancel, limiter, || self.send(&body)).await {
+        let transcript = match retry(cancel, limiter, pause, || self.send(&body)).await {
             Ok(transcript) => transcript,
             Err(error @ ApiError::HttpStatus { status: 400, .. }) if !self.options.language_hints.is_empty() => {
                 // 语种提示是可选加速参数；若服务商对该分片的提示组合返回 400，
@@ -150,7 +150,7 @@ impl Session {
                 let mut fallback = self.options.clone();
                 fallback.language_hints.clear();
                 let body = fallback.request(&slice.data_url);
-                retry(cancel, limiter, || self.send(&body)).await?
+                retry(cancel, limiter, pause, || self.send(&body)).await?
             }
             Err(error) => return Err(error),
         };
@@ -175,20 +175,44 @@ impl Session {
 }
 
 // 命令层持有原有并发许可。每次尝试单独记 RPM；响应在整片校验通过前不写入任务。
-async fn retry<F, Fut>(cancel:&CancelToken, limiter:&RateLimiter, mut send:F) -> Result<Transcript,ApiError>
+// 普通临时错误最多 3 次尝试；HTTP 429 限流默认无尝试次数上限自动重试，
+// 退避封顶 60s，等待期间可被取消/转写暂停即时打断（不打断在途请求）。
+async fn retry<F, Fut>(cancel:&CancelToken, limiter:&RateLimiter, pause:Option<&AtomicBool>, mut send:F) -> Result<Transcript,ApiError>
 where F: FnMut()->Fut, Fut: std::future::Future<Output=Result<Transcript,ApiError>> {
     let run = async {
-        let mut attempt = 0;
+        let mut transient_retries = 0u32;
+        let mut rate_limit_retries = 0u32;
         loop {
-            limiter.wait_rpm_slot(cancel).await.map_err(|_|ApiError::Cancelled)?;
+            if api::pause_requested(pause) {
+                return Err(ApiError::Paused);
+            }
+            let wait = limiter.wait_rpm_slot(cancel);
+            tokio::select! {
+                biased;
+                _ = api::wait_for_pause(pause) => return Err(ApiError::Paused),
+                result = wait => result.map_err(|_| ApiError::Cancelled)?,
+            }
             let result = tokio::time::timeout(Duration::from_secs(360),send()).await.unwrap_or(Err(ApiError::Timeout));
             match result {
-                Err(e) if e.is_retryable() && attempt < 2 => {
-                    let seconds = e.retry_after_secs().filter(|s| *s>0).unwrap_or(2 << attempt).min(60);
-                    tokio::time::sleep(Duration::from_secs(seconds)).await;
-                    attempt += 1;
+                Ok(transcript) => return Ok(transcript),
+                Err(e) if e.is_cancelled() || e.is_paused() => return Err(e),
+                Err(e) if e.is_rate_limit() => {
+                    rate_limit_retries = rate_limit_retries.saturating_add(1);
+                    let delay = api::rate_limit_sleep_duration(&e, rate_limit_retries);
+                    crate::warn!(
+                        "Flash 请求触发 429 限流，{} 毫秒后自动重试（第 {} 次）: {}",
+                        delay.as_millis(),
+                        rate_limit_retries,
+                        e
+                    );
+                    api::wait_with_cancel(delay, cancel, pause).await?;
                 }
-                other => return other,
+                Err(e) if e.is_retryable() && transient_retries < 2 => {
+                    let seconds = e.retry_after_secs().filter(|s| *s>0).unwrap_or(2 << transient_retries).min(60);
+                    api::wait_with_cancel(Duration::from_secs(seconds), cancel, pause).await?;
+                    transient_retries += 1;
+                }
+                Err(e) => return Err(e),
             }
         }
     };

@@ -64,8 +64,7 @@ fn interrupted() -> ApiError { ApiError::Http("Flash 响应不完整".into()) }
 
 fn failure(status:u16, code:&str, retry_after:Option<u64>, detail:String) -> ApiError {
     let code = code.to_ascii_lowercase();
-    if ["quotaexhausted", "insufficientquota", "insufficient_quota", "quota.exhausted", "allocationquota", "arrearage", "balance", "overdue", "freequota", "outofquota", "quotaexceeded"]
-        .iter().any(|s|code.contains(*s)) {
+    if crate::api::is_quota_error_code(&code) {
         return ApiError::Config(format!("Flash 额度不足或账户欠费，请检查额度及账单{detail}"));
     }
     if ["datainspection", "contentinspection", "inappropriate", "riskcontrol", "sensitivecontent"]

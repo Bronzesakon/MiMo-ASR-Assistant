@@ -85,10 +85,10 @@ impl Envelope {
     }
 }
 
-async fn upload(flash:Option<&mut qwen::Session>,slice:&audio::Slice,config:&api::ApiConfig,tagged:&TaggedEmitter,token:&cancel::CancelToken,limiter:&rate_limiter::RateLimiter)->Result<(),api::ApiError> {
+async fn upload(flash:Option<&mut qwen::Session>,slice:&audio::Slice,config:&api::ApiConfig,tagged:&TaggedEmitter,token:&cancel::CancelToken,limiter:&rate_limiter::RateLimiter,pause:Option<&AtomicBool>)->Result<(),api::ApiError> {
     match flash {
-        Some(session)=>session.transcribe(slice,tagged,token,limiter).await,
-        None=>api::transcribe_with_retry(&slice.data_url,config,tagged,token,Some(limiter)).await,
+        Some(session)=>session.transcribe(slice,tagged,token,limiter,pause).await,
+        None=>api::transcribe_with_retry(&slice.data_url,config,tagged,token,Some(limiter),pause).await,
     }
 }
 
@@ -354,6 +354,7 @@ pub async fn resume_transcription(
     // 下一片固定为 last_completed + 1
     let start_index = checkpoint.last_completed + 1;
     let total = checkpoint.total_slices;
+    let mut last_completed = checkpoint.last_completed;
     crate::info!(
         "[{}] resume_transcription 开始: {} 个切片, 从分片 {} 继续",
         file_name,
@@ -416,10 +417,12 @@ pub async fn resume_transcription(
         let tagged = TaggedEmitter::new(handle.clone(), &file_id, op, &run_id, generation)
             .with_output(output.clone());
         let slice_start = std::time::Instant::now();
-        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter)
+        let mut slice_completed = false;
+        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter,Some(pause_flag.as_ref()))
             .await
         {
-            Ok(()) => {}
+            Ok(()) => slice_completed = true,
+            Err(e) if e.is_paused() => {}
             Err(e) if e.is_cancelled() => {
                 crate::info!(
                     "[{}] resume_transcription 已取消 (分片 {})",
@@ -445,28 +448,32 @@ pub async fn resume_transcription(
             }
         }
 
-        let slice_ms = slice_start.elapsed().as_millis();
-        let elapsed_s = start_time.elapsed().as_secs_f64();
-        let upload_speed = if slice_ms > 0 {
-            (slice.data_url.len() as f64 / slice_ms as f64) * 1000.0
-        } else {
-            0.0
-        };
-        envelope.emit(
-            "status-update",
-            TaskEventPayload::Stage(TaskStagePayload {
-                slice: Some(index),
-                total: Some(total),
-                elapsed: Some(elapsed_s),
-                upload_speed: Some(upload_speed),
-                ..Default::default()
-            }),
-        );
+        if slice_completed {
+            let slice_ms = slice_start.elapsed().as_millis();
+            let elapsed_s = start_time.elapsed().as_secs_f64();
+            let upload_speed = if slice_ms > 0 {
+                (slice.data_url.len() as f64 / slice_ms as f64) * 1000.0
+            } else {
+                0.0
+            };
+            envelope.emit(
+                "status-update",
+                TaskEventPayload::Stage(TaskStagePayload {
+                    slice: Some(index),
+                    total: Some(total),
+                    elapsed: Some(elapsed_s),
+                    upload_speed: Some(upload_speed),
+                    ..Default::default()
+                }),
+            );
+            last_completed = index;
+        }
 
-        // 暂停检查：原子更新断点（P1-04），保留注册项与 temp
+        // 暂停检查：原子更新断点（P1-04），保留注册项与 temp。
+        // 429/重试等待期间收到暂停时当前片未完成，断点停在上一完成片。
         if pause_flag.load(Ordering::Acquire) {
             let ck = PauseCheckpoint {
-                last_completed: index,
+                last_completed,
                 total_slices: total,
             };
             if !registry
@@ -484,7 +491,7 @@ pub async fn resume_transcription(
             crate::info!(
                 "[{}] resume_transcription 已暂停 (分片 {}/{})",
                 file_name,
-                index,
+                last_completed,
                 total
             );
             return Ok(generation);
@@ -666,6 +673,7 @@ pub async fn process_and_transcribe(
     );
 
     // 逐片接收并立即发送 API
+    let mut last_completed = 0u32;
     while let Some(rx_inner) = rx.as_mut() {
         let Some((slice, total)) = rx_inner.recv().await else {
             break;
@@ -702,16 +710,21 @@ pub async fn process_and_transcribe(
 
         let tagged = TaggedEmitter::new(handle.clone(), &file_id, op, &run_id, generation)
             .with_output(output.clone());
-        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter)
+        let mut slice_completed = false;
+        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter,Some(pause_flag.as_ref()))
             .await
         {
-            Ok(()) => crate::info!(
-                "[{}] 分片 {} 上传转写完成 ({}/{})",
-                file_name,
-                index,
-                index,
-                total
-            ),
+            Ok(()) => {
+                slice_completed = true;
+                crate::info!(
+                    "[{}] 分片 {} 上传转写完成 ({}/{})",
+                    file_name,
+                    index,
+                    index,
+                    total
+                );
+            }
+            Err(e) if e.is_paused() => {}
             Err(e) if e.is_cancelled() => {
                 crate::info!("[{}] 分片 {} 上传期间收到取消", file_name, index);
                 rx.take();
@@ -739,8 +752,11 @@ pub async fn process_and_transcribe(
                 return Err(CommandError::new("SLICE_ERR", e.to_string()));
             }
         }
+        if slice_completed {
+            last_completed = index;
+        }
 
-        // 分片成功后检查暂停（P1-01：排空切片，等待 blocking_task，不吞错误）
+        // 分片成功或重试等待期间收到暂停（P1-01：排空切片，等待 blocking_task，不吞错误）
         if pause_flag.load(Ordering::Acquire) {
             if let Some(rx_drain) = rx.as_mut() {
                 while rx_drain.recv().await.is_some() {}
@@ -808,7 +824,7 @@ pub async fn process_and_transcribe(
                         );
                     }
                     let ck = PauseCheckpoint {
-                        last_completed: index,
+                        last_completed,
                         total_slices: actual_total,
                     };
                     if !registry
@@ -820,7 +836,7 @@ pub async fn process_and_transcribe(
                         return Ok(generation);
                     }
                     envelope.emit("transcription-paused", ck.clone());
-                    crate::info!("[{}] 已暂停 (分片 {}/{})", file_name, index, actual_total);
+                    crate::info!("[{}] 已暂停 (分片 {}/{})", file_name, last_completed, actual_total);
                     return Ok(generation);
                 }
             }
