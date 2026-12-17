@@ -1,8 +1,7 @@
 //! 输入/输出路径解析与导出写入。MCP 调用方直接传入路径；文件访问权限由调用方负责。
 
 use crate::constants::MAX_EXPORT_BYTES;
-use crate::queue::{FlashChunk, FlashParameters, FlashUsage, SpeakerRef, TaskDetail, TaskSource};
-use serde::Serialize;
+use crate::queue::{FlashChunk, TaskDetail};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -128,85 +127,23 @@ fn speaker_text(record: &TaskDetail) -> Option<String> {
     labelled.then_some(out)
 }
 
-#[derive(Serialize)]
-struct ExportMetadata<'a> {
-    id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<&'a str>,
-    source: TaskSource,
-    model: &'a str,
-    duration_ms: u64,
-    parameters: &'a FlashParameters,
-    usage: &'a FlashUsage,
-    speakers: &'a [SpeakerRef],
-}
-
-#[derive(Serialize)]
-struct ExportJson<'a> {
-    #[serde(flatten)]
-    metadata: ExportMetadata<'a>,
-    text: Option<&'a str>,
-    #[serde(rename = "polished_text")]
-    polished_text: Option<&'a str>,
-    chunks: &'a [FlashChunk],
-}
-
-fn render(record: &TaskDetail, formats: &[String], speakers: bool) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    if formats.is_empty() || formats.len() > 4 {
-        return Err("请选择导出格式".into());
-    }
-    let mut result = Vec::new();
+/// 仅导出原文 TXT（可带说话人分片标注），不生成 JSON/meta/Markdown 文件。
+fn render(record: &TaskDetail, speakers: bool) -> Result<Vec<u8>, String> {
     let text = record.text.as_deref().unwrap_or_default();
-    let polished = record.polished_text.as_deref().unwrap_or_default();
     let labelled = speakers.then(|| speaker_text(record)).flatten();
     let plain = labelled.as_deref().unwrap_or(text);
-    for format in formats {
-        let (suffix, bytes) = match format.as_str() {
-            "txt" => ("txt", plain.as_bytes().to_vec()),
-            "md" => {
-                let mut md = format!("# 转写原文\n\n{}\n", plain.replace('\n', "  \n"));
-                if !polished.is_empty() {
-                    md.push_str(&format!("\n## 规整文本\n\n{polished}\n"));
-                }
-                ("md", md.into_bytes())
-            }
-            "json" | "meta" => {
-                let metadata = ExportMetadata {
-                    id: &record.summary.id,
-                    name: record.summary.name.as_deref(),
-                    source: record.summary.source,
-                    model: &record.summary.model,
-                    duration_ms: record.summary.duration_ms,
-                    parameters: &record.parameters,
-                    usage: &record.usage,
-                    speakers: &record.speakers,
-                };
-                let (suffix, bytes) = if format == "json" {
-                    let document = ExportJson {
-                        metadata,
-                        text: record.text.as_deref(),
-                        polished_text: record.polished_text.as_deref(),
-                        chunks: &record.chunks,
-                    };
-                    ("json", serde_json::to_vec_pretty(&document).map_err(|_| "无法生成结构化结果")?)
-                } else {
-                    ("meta.json", serde_json::to_vec_pretty(&metadata).map_err(|_| "无法生成结构化结果")?)
-                };
-                (suffix, bytes)
-            }
-            _ => return Err("仅支持 txt、md、json、meta 导出".into()),
-        };
-        if result.iter().any(|(ext, _)| *ext == suffix) { return Err("导出格式重复".into()); }
-        if bytes.is_empty() { return Err("暂无可导出的内容".into()); }
-        if bytes.len() > MAX_EXPORT_BYTES { return Err("导出内容超过大小上限".into()); }
-        result.push((suffix, bytes));
+    let bytes = plain.as_bytes().to_vec();
+    if bytes.is_empty() {
+        return Err("暂无可导出的内容".into());
     }
-    Ok(result)
+    if bytes.len() > MAX_EXPORT_BYTES {
+        return Err("导出内容超过大小上限".into());
+    }
+    Ok(bytes)
 }
 
 pub fn export(
     record: &TaskDetail,
-    formats: &[String],
     speakers: bool,
     output_dir: Option<&str>,
 ) -> Result<Vec<String>, String> {
@@ -214,68 +151,43 @@ pub fn export(
         .filter(|s| !s.is_empty())
         .or(record.output_dir.as_deref().filter(|s| !s.is_empty()))
         .ok_or("记录没有输出目录，请传入 output_dir")?;
-    save(record, formats, speakers, Path::new(raw))
+    save(record, speakers, Path::new(raw))
 }
 
-fn save(record: &TaskDetail, formats: &[String], speakers: bool, dir: &Path) -> Result<Vec<String>, String> {
+fn save(record: &TaskDetail, speakers: bool, dir: &Path) -> Result<Vec<String>, String> {
     let base = match record.summary.name.as_deref() {
         Some("manual" | "mcp" | "ai") | None => "转写结果".to_owned(),
         Some(name) => clean_base(name),
     };
-    let payloads = render(record, formats, speakers)?;
+    let data = render(record, speakers)?;
     fs::create_dir_all(dir).map_err(|_| BAD_DIR.to_string())?;
     if !dir.is_dir() {
         return Err(BAD_DIR.into());
     }
-    'retry: for number in 0..1000 {
-        let mut paths = Vec::new();
+    for number in 0..1000 {
         let tag = if number == 0 { String::new() } else { format!(" ({number})") };
         let mut prefix = base.as_str();
-        while prefix.encode_utf16().count() + tag.len() + ".meta.json".len() > 255 {
+        while prefix.encode_utf16().count() + tag.len() + ".txt".len() > 255 {
             let Some((index, _)) = prefix.char_indices().next_back() else {
-                cleanup(&paths);
                 return Err("文件名过长".into());
             };
             prefix = &prefix[..index];
         }
-        for (ext, data) in &payloads {
-            let filename = format!("{prefix}{tag}.{ext}");
-            let path = dir.join(&filename);
-            let path_string = match string(&path) {
-                Ok(value) => value,
-                Err(error) => {
-                    cleanup(&paths);
-                    return Err(error);
-                }
-            };
-            let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    cleanup(&paths);
-                    continue 'retry;
-                }
-                Err(_) => {
-                    cleanup(&paths);
-                    return Err(WRITE_ERROR.into());
-                }
-            };
-            if file.write_all(data).and_then(|_| file.sync_all()).is_err() {
-                drop(file);
-                let _ = fs::remove_file(&path);
-                cleanup(&paths);
-                return Err(WRITE_ERROR.into());
-            }
-            paths.push(path_string);
+        let path = dir.join(format!("{prefix}{tag}.txt"));
+        let path_string = string(&path)?;
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(WRITE_ERROR.into()),
+        };
+        if file.write_all(&data).and_then(|_| file.sync_all()).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(WRITE_ERROR.into());
         }
-        return Ok(paths);
+        return Ok(vec![path_string]);
     }
     Err("同名文件过多，请选择其他目录".into())
-}
-
-fn cleanup(paths: &[String]) {
-    for path in paths {
-        let _ = fs::remove_file(path);
-    }
 }
 
 // 仅 Windows 10/11（项目的平台约束）。Shell 只展示目录 PIDL，不执行路径。
@@ -317,8 +229,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::queue::{FlashSentence, FlashWord, PolishStage, TaskStatus, TaskSummary};
-    use serde_json::Value;
+    use crate::queue::{FlashParameters, FlashSentence, FlashUsage, FlashWord, PolishStage, TaskSource, TaskStatus, TaskSummary};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -421,49 +332,52 @@ mod tests {
         assert_eq!(labelled.matches("说话人 0").count(), 2);
         assert!(labelled.contains("分片 2 · 2000–3000 ms · 说话人 0] 乙。"));
         assert!(labelled.starts_with("前文") && labelled.ends_with("说话人 1] 丙结尾"));
-        assert_eq!(render(&record, &["txt".into()], false).unwrap()[0].1, "前文甲乙。丙结尾".as_bytes());
-        assert!(render(&record, &["txt".into(), "exe".into()], true).is_err());
-        assert!(render(&record, &["txt".into(), "txt".into()], false).is_err());
+        assert_eq!(render(&record, false).unwrap(), "前文甲乙。丙结尾".as_bytes());
+        let labelled_bytes = String::from_utf8(render(&record, true).unwrap()).unwrap();
+        assert!(labelled_bytes.contains("说话人 0") && labelled_bytes.contains("说话人 1"));
+        assert!(render(&detail("空.wav", "", None), false).is_err());
     }
 
     #[test]
-    fn export_creates_missing_directories_and_does_not_overwrite() {
+    fn export_creates_missing_directories_and_only_writes_txt() {
         let dir = Sandbox::new();
         let dest = dir.0.join("新").join("输出");
         let record = detail("会议.wav", "正文", Some(string(&dest).unwrap()));
-        let first = save(&record, &["txt".into()], false, &dest).unwrap();
+        let first = save(&record, false, &dest).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].ends_with("会议.txt"));
         assert_eq!(fs::read_to_string(&first[0]).unwrap(), "正文");
-        let again = export(&record, &["txt".into()], false, None).unwrap();
+        let again = export(&record, false, None).unwrap();
+        assert_eq!(again.len(), 1);
         assert!(again[0].contains("会议 (1).txt"));
         let override_dir = dir.0.join("另一个");
-        let paths = export(&record, &["txt".into()], false, Some(override_dir.to_str().unwrap())).unwrap();
+        let paths = export(&record, false, Some(override_dir.to_str().unwrap())).unwrap();
+        assert_eq!(paths.len(), 1);
         assert_eq!(Path::new(&paths[0]).parent().unwrap(), override_dir.as_path());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
     }
 
     #[test]
-    fn publish_long_paths_without_overwrite_or_partial_sets() {
+    fn publish_long_paths_without_overwrite_and_only_txt() {
         let dir = Sandbox::new();
         let dest = dir.0.join("长".repeat(124)).join("🎙".repeat(80));
         fs::create_dir_all(&dest).unwrap();
-        let old = dest.join("原稿.json");
+        let old = dest.join("原稿.txt");
         fs::write(&old, b"old").unwrap();
         let mut record = detail("原稿.mp3", "文字", Some(string(&dest).unwrap()));
         record.summary.source = TaskSource::Mcp;
-        let formats = ["txt", "md", "json", "meta"].map(String::from);
-        let paths = save(&record, &formats, false, &dest).unwrap();
-        assert_eq!(paths.len(), 4);
-        assert!(paths.iter().all(|p| p.contains("原稿 (1).") && Path::new(p).is_file()));
+        let paths = save(&record, false, &dest).unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].contains("原稿 (1).txt") && Path::new(&paths[0]).is_file());
         assert_eq!(fs::read(old).unwrap(), b"old");
         assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "文字");
-        let structured: Value = serde_json::from_slice(&fs::read(&paths[2]).unwrap()).unwrap();
-        assert_eq!(structured["text"], "文字");
-        assert!(structured.get("qwen_key").is_none());
-        let meta: Value = serde_json::from_slice(&fs::read(&paths[3]).unwrap()).unwrap();
-        assert!(meta.get("text").is_none());
-        assert_eq!(meta["model"], "test");
-        assert_eq!(fs::read_dir(&dest).unwrap().count(), 5);
-        let again = save(&record, &formats, false, &dest).unwrap();
-        assert!(again.iter().all(|p| p.contains("原稿 (2).")));
-        assert_eq!(fs::read_dir(&dest).unwrap().count(), 9);
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
+        let again = save(&record, false, &dest).unwrap();
+        assert_eq!(again.len(), 1);
+        assert!(again[0].contains("原稿 (2).txt"));
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 3);
+        assert!(fs::read_dir(&dest).unwrap().all(|entry| {
+            entry.unwrap().path().extension().is_some_and(|ext| ext.to_string_lossy() == "txt")
+        }));
     }
 }

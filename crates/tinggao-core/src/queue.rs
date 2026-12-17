@@ -206,7 +206,7 @@ impl Queue {
             if export && file.source == TaskSource::Mcp {
                 let detail = file.detail();
                 let speakers = !detail.speakers.is_empty();
-                match business::job_export(app.clone(), id.clone(), detail, vec!["txt".into(), "json".into(), "meta".into()], speakers).await {
+                match business::job_export(app.clone(), id.clone(), detail, speakers).await {
                     Ok(paths) => file.paths = Some(paths),
                     Err(_) => file.error = Some("自动导出失败，转写结果已保留".into()),
                 }

@@ -27,7 +27,7 @@ pub fn list() -> Value {
         tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，可传按批次的语种提示，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string,"language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4}}),&["paths","output_dir"]),
         tool("task","查询或控制一个任务。status 返回轻量状态摘要",json!({"id":string,"action":{"enum":["status","pause","resume","cancel","retry"]}}),&["id","action"]),
         tool("records","不传 id 列出记录，传 id 获取全文、时间轴、分片、用量和文件",id.clone(),&[]),
-        tool("export","导出记录，文件名冲突时自动改名",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt","md","json","meta"]},"minItems":1}}),&["id"]),
+        tool("export","导出记录为原文 TXT（不生成 JSON/meta；文件名冲突时自动改名）",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt"]},"minItems":1,"maxItems":1}}),&["id"]),
         tool("open_output","在本机打开任务输出目录",id.clone(),&["id"]),
         tool("polish","按当前模型与指定或已选提示词规整",json!({"id":string,"prompt_id":string}),&["id"]),
         tool("cancel_polish","取消规整",id,&["id"]),
@@ -199,9 +199,15 @@ async fn record_operation(h:&std::sync::Arc<AppState>,name:&str,args:&Value,cwd:
     let Receipt::Record(record)=receipt else{return Err("记录格式错误".into());};
     match name {
         "export"=>{
-            let formats:Vec<String>=serde_json::from_value(args.get("formats").cloned().unwrap_or_else(||json!(["txt","json","meta"]))).map_err(|_|"无效导出格式")?;
+            if let Some(formats) = args.get("formats") {
+                let formats: Vec<String> = serde_json::from_value(formats.clone())
+                    .map_err(|_| "当前仅支持导出原文 TXT".to_string())?;
+                if formats.as_slice() != ["txt"] {
+                    return Err("当前仅支持导出原文 TXT".into());
+                }
+            }
             let dir=args["output_dir"].as_str().map(|raw|outputs::resolve_directory(cwd,raw)).transpose()?;
-            let paths=outputs::export(&record,&formats,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
+            let paths=outputs::export(&record,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
             Ok(json!({"id":args["id"],"paths":paths}))
         }
         "open_output"=>{outputs::open(&record)?;Ok(json!({"id":args["id"],"opened":true}))}
@@ -277,6 +283,19 @@ mod tests {
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["xx"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en","ja","ko","fr"]})).is_err());
+    }
+
+    #[test]
+    fn export_tool_only_accepts_txt() {
+        let catalog = list();
+        let schema = catalog.as_array().unwrap().iter()
+            .find(|t| t["name"] == "export").unwrap()["inputSchema"].clone();
+        assert!(validate(&schema, &json!({"id":"a"})).is_ok());
+        assert!(validate(&schema, &json!({"id":"a","output_dir":"C:/out","speakers":true})).is_ok());
+        assert!(validate(&schema, &json!({"id":"a","formats":["txt"]})).is_ok());
+        for bad in [json!(["json"]), json!(["meta"]), json!(["md"]), json!(["txt","json"]), json!([])] {
+            assert!(validate(&schema, &json!({"id":"a","formats":bad})).is_err(), "应拒绝格式 {bad}");
+        }
     }
 
     #[test]

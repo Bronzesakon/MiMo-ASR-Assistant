@@ -353,13 +353,12 @@ pub async fn job_export(
     _handle: std::sync::Arc<AppState>,
     id: String,
     record: crate::queue::TaskDetail,
-    formats: Vec<String>,
     speakers: bool,
 ) -> Result<Vec<String>, String> {
     if record.summary.id != id {
         return Err("记录标识不匹配".into());
     }
-    tokio::task::spawn_blocking(move || outputs::export(&record, &formats, speakers, None))
+    tokio::task::spawn_blocking(move || outputs::export(&record, speakers, None))
         .await
         .map_err(|_| "无法完成导出")?
 }
