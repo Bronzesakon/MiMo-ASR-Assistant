@@ -17,7 +17,7 @@ Phase 2 的设置窗口支持选择转写服务、密钥和说话人分离，并
 | 原生润色 | 官方说明可整理语气词、重复与自我纠正。HTTP 参数表无独立润色字段，也没声明每次必然改写 | 模型自动处理，不能承诺逐字原声或做开关 A/B。仅可对照人工原稿观察；与另行启动的 MiMo 规整区分 |
 | 热词 | `vocabulary` 对象，权重 1–5 或 50，超级热词最多 50；`vocabulary_id` 引用预编译表（账号共享最多 50 表）。每表/请求最多 2000 个，合并超限随机取 2000。非纯 ASCII 含空格≤15 字符，纯 ASCII ≤7 段 | 校验即时词和权重，提示合并限制，不能凭 ID 推断远端词数 |
 | 上下文 | `user` 的 `input_text` 先于可选 `assistant` 的 `text`，各至多 5 条，每轮合计 ≤400 字符；超出会被截断 | 逐轮校验，不静默截断 |
-| 用量、限流 | `usage.duration` 秒；`input_tokens`、`output_tokens`、`total_tokens`。北京每百万输入/输出 0.8/2.7 元，新加坡 1.094/3.427 元；两地均 600 RPM，实际仍受账号配额约束 | 按请求汇总 Token，区分源文件时长与含重叠的计费调用，不按秒报价；重试也要限流 |
+| 用量、限流 | `usage.duration` 秒；`input_tokens`、`output_tokens`、`total_tokens`。北京每百万输入/输出 0.8/2.7 元，新加坡 1.094/3.427 元；官方限流表的 ASR 项仅列 RPM：北京/新加坡均 600 RPM，**未列出 TPM**，也未给出并发上限；实际仍受账号配额约束 | 按请求汇总 Token，区分源文件时长与含重叠的计费调用，不按秒报价；重试也要限流。应用侧仅按并发与 RPM 限流，不按 TPM 记账；Qwen Flash 与 MiMo 各自保存并发/RPM 配置并各持一个独立限流器，分别维护独立的 60 秒 RPM 滑动窗口（默认 16 并发、540 RPM 保守上限，可调并发 1–32、RPM 1–540） |
 | 错误 | 400 参数、401 鉴权、403 权限、429 请求频率或额度、5xx 服务异常 | 参数/权限/欠费提示修正；临时限流或服务异常受控重试；不回显请求、密钥或原始错误体 |
 
 语言代码（59）：`zh en ja ko vi th id ms tl hi ar fr de es pt ru it nl sv da fi no el pl cs hu ro bg hr sk tr fa mr ml ne ky az ka hy sl sq et lv lt ca eu gl or dv as kmr tig fy ba be tt ia mhr tok`。
@@ -35,7 +35,7 @@ Phase 2 的设置窗口支持选择转写服务、密钥和说话人分离，并
 ## 原工程与差距（基线 608b766）
 
 - `audio`、`base64`、`commands/transcribe.rs`：转码后按序消费，首次执行与检查点恢复有两个调用点；需同时路由，避免恢复后回落到 MiMo 或丢失片偏移。
-- `FileList.vue` 与 `state.rs`：按文件触发，注册表防重；`rate_limiter.rs` 管请求许可（转写 8、规整 3，各 90 RPM），并非文件 FIFO。需要共用入队、暂停恢复、取消与失败重排。
+- `FileList.vue` 与 `state.rs`：按文件触发，注册表防重；旧基线 `rate_limiter.rs` 管请求许可（转写 8、规整 3，各 90 RPM），并非文件 FIFO。需要共用入队、暂停恢复、取消与失败重排。（当前原生版已将 MiMo 与 Qwen Flash 的并发/RPM 拆分独立配置并各自维护 RPM 窗口，规整仍为 3 并发/90 RPM。）
 - `config_store.rs`：已有 DPAPI 和快照；扩展配置须兼容旧数据。`commands/chat.rs`、提示词仓库及快照继续用于规整。
 - `files.ts`、`taskReducer.ts`：现有运行标识、代际及事件顺序机制可复用；内存记录不足以跨重启恢复。`useExportFlow.ts` 已有手动 TXT/MD，缺结构化结果、受限目录和自动无覆盖导出。
 - 迁移前没有内置 MCP；现分支业务入口与 UI 共用队列。按最新要求已移除 MCP 工作区授权根和默认输出目录，每次调用由客户端直接传入路径与输出目录，应用侧路径安全校验由 agent 权限管理替代。

@@ -430,7 +430,7 @@ pub(crate) fn start(app: Arc<AppState>, mut rx: mpsc::Receiver<Request>, limit: 
             let mut response = None;
             let dirty = tokio::select! {
                 _ = app.events.wake.notified() => queue.drain(&app).await,
-                _ = app.changed.notified() => { if let Ok(settings) = business::load(&app) { queue.limit = settings.concurrency; } true },
+                _ = app.changed.notified() => { if let Ok(settings) = business::load(&app) { queue.limit = settings.active_asr_concurrency(); } true },
                 updates = meta_rx.recv(), if backfill_pending => {
                     backfill_pending = false;
                     let mut dirty = false;

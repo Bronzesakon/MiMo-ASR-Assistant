@@ -197,8 +197,10 @@ pub struct Preferences {
     qwen_context: Vec<(String, String)>,
     mcp_enabled: bool,
     executable: String,
-    concurrency: String,
-    rpm: String,
+    mimo_concurrency: String,
+    mimo_rpm: String,
+    qwen_concurrency: String,
+    qwen_rpm: String,
     prompts: Vec<PromptRow>,
     selected_prompt: String,
     prompt_title: String,
@@ -260,7 +262,7 @@ impl Preferences {
             logging:cfg.config.logging_enabled, base_logging:cfg.config.logging_enabled, base_business, base_qwen, qwen_key_configured:business.qwen_configured, qwen_key_input:String::new(), key_provider_focus:None, provider_keys, key_inputs:HashMap::new(), key_visible:HashMap::new(),
             qwen_speaker:q.speaker_diarization_enabled, qwen_keep_dialect:q.keep_dialect,
             qwen_vocabulary_text:vocabulary_text_value, qwen_vocabulary_id:q.vocabulary_id, qwen_context:context,
-            mcp_enabled:business.mcp_enabled, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), concurrency:business.concurrency.to_string(), rpm:business.rpm.to_string(),
+            mcp_enabled:business.mcp_enabled, executable:business.executable.map(|path|path.display().to_string()).unwrap_or_default(), mimo_concurrency:business.mimo_concurrency.to_string(), mimo_rpm:business.mimo_rpm.to_string(), qwen_concurrency:business.qwen_concurrency.to_string(), qwen_rpm:business.qwen_rpm.to_string(),
             prompts:rows, selected_prompt:selected, prompt_title, prompt_content, prompt_close_confirm:false, close_after_prompt_save:false, close_requested:false, custom, custom_edit:CustomProviderInput::default(), custom_models:String::new(), providers:provider_rows, show_key:false, busy:false, error:None, notice:None, rx:mpsc::unbounded_channel().1, tx:mpsc::unbounded_channel().0, repaint_ctx:egui::Context::default(),
         }
     }
@@ -388,8 +390,10 @@ impl Preferences {
         let old=self.base_business.clone();
         if self.business_provider==old.provider { self.business_provider=view.provider.clone(); }
         if self.mcp_enabled==old.mcp_enabled { self.mcp_enabled=view.mcp_enabled; }
-        if self.concurrency.trim().parse::<usize>().ok()==Some(old.concurrency) { self.concurrency=view.concurrency.to_string(); }
-        if self.rpm.trim().parse::<usize>().ok()==Some(old.rpm) { self.rpm=view.rpm.to_string(); }
+        if self.mimo_concurrency.trim().parse::<usize>().ok()==Some(old.mimo_concurrency) { self.mimo_concurrency=view.mimo_concurrency.to_string(); }
+        if self.mimo_rpm.trim().parse::<usize>().ok()==Some(old.mimo_rpm) { self.mimo_rpm=view.mimo_rpm.to_string(); }
+        if self.qwen_concurrency.trim().parse::<usize>().ok()==Some(old.qwen_concurrency) { self.qwen_concurrency=view.qwen_concurrency.to_string(); }
+        if self.qwen_rpm.trim().parse::<usize>().ok()==Some(old.qwen_rpm) { self.qwen_rpm=view.qwen_rpm.to_string(); }
         self.executable=view.executable.as_ref().map(|path|path.display().to_string()).unwrap_or_default();
         let old_qwen=self.base_qwen.clone();
         let draft_qwen=self.qwen_value();
@@ -453,22 +457,28 @@ impl Preferences {
         });
     }
 
-    /// 统一保存转写、Qwen、并发/RPM 与 MCP 设置。
+    /// 统一保存转写、Qwen、MiMo/Qwen 独立并发与 RPM、MCP 设置。
     fn save_business_all(&mut self, core:&Arc<AppState>) {
         if self.busy { return; }
-        let concurrency = match self.concurrency.trim().parse::<usize>() {
-            Ok(value) if (1..=tinggao_core::constants::ASR_MAX_CONCURRENT).contains(&value) => value,
-            _ => {
-                self.notice=None;
-                self.error=Some("并发数须为 1–8 的整数，每分钟请求上限须为 1–90 的整数。".into());
-                return;
-            }
+        let parse_limit = |text: &str, max: usize| {
+            text.trim().parse::<usize>().ok().filter(|value| (1..=max).contains(value))
         };
-        let rpm = match self.rpm.trim().parse::<usize>() {
-            Ok(value) if (1..=tinggao_core::constants::ASR_RPM_LIMIT).contains(&value) => value,
+        let (mimo_concurrency, mimo_rpm, qwen_concurrency, qwen_rpm) = match (
+            parse_limit(&self.mimo_concurrency, tinggao_core::constants::MIMO_ASR_MAX_CONCURRENT),
+            parse_limit(&self.mimo_rpm, tinggao_core::constants::MIMO_ASR_RPM_LIMIT),
+            parse_limit(&self.qwen_concurrency, tinggao_core::constants::QWEN_ASR_MAX_CONCURRENT),
+            parse_limit(&self.qwen_rpm, tinggao_core::constants::QWEN_ASR_RPM_LIMIT),
+        ) {
+            (Some(mc), Some(mr), Some(qc), Some(qr)) => (mc, mr, qc, qr),
             _ => {
                 self.notice=None;
-                self.error=Some("并发数须为 1–8 的整数，每分钟请求上限须为 1–90 的整数。".into());
+                self.error=Some(format!(
+                    "MiMo 并发须为 1–{}、RPM 须为 1–{}；Qwen 并发须为 1–{}、RPM 须为 1–{} 的整数。",
+                    tinggao_core::constants::MIMO_ASR_MAX_CONCURRENT,
+                    tinggao_core::constants::MIMO_ASR_RPM_LIMIT,
+                    tinggao_core::constants::QWEN_ASR_MAX_CONCURRENT,
+                    tinggao_core::constants::QWEN_ASR_RPM_LIMIT,
+                ));
                 return;
             }
         };
@@ -485,8 +495,10 @@ impl Preferences {
         };
         if !qwen.is_empty() { patch.qwen=Some(qwen); }
         if self.base_business.mcp_enabled!=self.mcp_enabled { patch.mcp_enabled=Some(self.mcp_enabled); }
-        if self.base_business.concurrency!=concurrency { patch.concurrency=Some(concurrency); }
-        if self.base_business.rpm!=rpm { patch.rpm=Some(rpm); }
+        if self.base_business.mimo_concurrency!=mimo_concurrency { patch.mimo_concurrency=Some(mimo_concurrency); }
+        if self.base_business.mimo_rpm!=mimo_rpm { patch.mimo_rpm=Some(mimo_rpm); }
+        if self.base_business.qwen_concurrency!=qwen_concurrency { patch.qwen_concurrency=Some(qwen_concurrency); }
+        if self.base_business.qwen_rpm!=qwen_rpm { patch.qwen_rpm=Some(qwen_rpm); }
         let asr_changed=self.business_provider=="mimo" && self.asr_provider!=self.base_asr_provider;
         let clear_qwen_key=!self.qwen_key_input.is_empty();
         let qwen_key=clear_qwen_key.then(||Zeroizing::new(self.qwen_key_input.clone()));
@@ -776,13 +788,24 @@ impl Preferences {
             ui.add_space(design::SPACE_2);
         }
         ui.columns(2, |cols| {
-            components::field(&mut cols[0], "转写并发数（1-8）", |ui| {
-                components::text_input(ui, &mut self.concurrency, "");
-                components::field_hint(ui, "同时转写的分片数量，默认 1，最大 8。");
+            components::field(&mut cols[0], &format!("MiMo 并发数（1-{}）", tinggao_core::constants::MIMO_ASR_MAX_CONCURRENT), |ui| {
+                components::text_input(ui, &mut self.mimo_concurrency, "");
+                components::field_hint(ui, "同时进行的分片请求数上限，默认 8，最大 8。");
             });
-            components::field(&mut cols[1], "每分钟请求上限（1-90）", |ui| {
-                components::text_input(ui, &mut self.rpm, "");
-                components::field_hint(ui, "限制请求频率，默认 60，最大 90。");
+            components::field(&mut cols[1], &format!("MiMo 每分钟请求（1-{}）", tinggao_core::constants::MIMO_ASR_RPM_LIMIT), |ui| {
+                components::text_input(ui, &mut self.mimo_rpm, "");
+                components::field_hint(ui, "官方文档 100 RPM / 10K TPM；应用保守上限 90 RPM（留 10% 余量），窗口独立计算。");
+            });
+        });
+        ui.add_space(design::SPACE_2);
+        ui.columns(2, |cols| {
+            components::field(&mut cols[0], &format!("Qwen Flash 并发数（1-{}）", tinggao_core::constants::QWEN_ASR_MAX_CONCURRENT), |ui| {
+                components::text_input(ui, &mut self.qwen_concurrency, "");
+                components::field_hint(ui, "官方未公布并发上限；应用默认 16，可调 1–32。");
+            });
+            components::field(&mut cols[1], &format!("Qwen Flash 每分钟请求（1-{}）", tinggao_core::constants::QWEN_ASR_RPM_LIMIT), |ui| {
+                components::text_input(ui, &mut self.qwen_rpm, "");
+                components::field_hint(ui, "官方 600 RPM（北京/新加坡，未列 TPM）；应用保守上限 540 RPM（留 10% 余量），窗口独立计算。");
             });
         });
         if components::primary(ui, "保存转写设置").clicked() && !self.busy {
@@ -1281,7 +1304,8 @@ mod tests {
     fn typed_business_snapshot_exposes_key_status() {
         let snapshot=BusinessSettingsSnapshot {
             provider:"mimo".into(), qwen:QwenOptions::default(), qwen_configured:true,
-            qwen_key_revision:0, concurrency:1, rpm:60, mcp_enabled:false, executable:None,
+            qwen_key_revision:0, mimo_concurrency:8, mimo_rpm:90,
+            qwen_concurrency:16, qwen_rpm:540, mcp_enabled:false, executable:None,
         };
         assert!(snapshot.qwen_configured);
     }
@@ -1311,14 +1335,14 @@ mod tests {
                 polish_model:String::new(),base_polish_model:String::new(),logging:true,base_logging:true,
                 base_business:BusinessSettingsSnapshot {
                     provider:"mimo".into(),qwen:QwenOptions::default(),qwen_configured:false,qwen_key_revision:0,
-                    concurrency:1,rpm:60,mcp_enabled:false,executable:None,
+                    mimo_concurrency:8,mimo_rpm:90,qwen_concurrency:16,qwen_rpm:540,mcp_enabled:false,executable:None,
                 },
                 base_qwen:QwenOptions::default(),qwen_key_configured:false,qwen_key_input:String::new(),
                 key_provider_focus:None,provider_keys:HashMap::new(),key_inputs:HashMap::new(),key_visible:HashMap::new(),
                 qwen_speaker:false,
                 qwen_keep_dialect:false,qwen_vocabulary_text:String::new(),qwen_vocabulary_id:String::new(),
                 qwen_context:vec![],mcp_enabled:false,
-                executable:String::new(),concurrency:"1".into(),rpm:"60".into(),prompts:vec![],selected_prompt:String::new(),
+                executable:String::new(),mimo_concurrency:"8".into(),mimo_rpm:"90".into(),qwen_concurrency:"16".into(),qwen_rpm:"540".into(),prompts:vec![],selected_prompt:String::new(),
                 prompt_title:String::new(),prompt_content:String::new(),prompt_close_confirm:false,close_after_prompt_save:false,close_requested:false,
                 custom:vec![],custom_edit:CustomProviderInput::default(),custom_models:String::new(),providers:vec![],show_key:false,
                 busy:false,error:None,notice:None,rx,tx,repaint_ctx:egui::Context::default(),

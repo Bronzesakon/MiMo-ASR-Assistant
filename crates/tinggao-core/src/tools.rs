@@ -21,7 +21,7 @@ pub fn list() -> Value {
     Value::Array(vec![
         tool("capabilities","发现模型、限制、当前队列和并发。current 为当前生效配置，providers/qwen/mimo 为静态能力目录",json!({}),&[]),
         tool("settings","读取当前业务设置（密钥仅返回掩码）",json!({}),&[]),
-        tool("configure","单次修改一个设置。qwen 接受局部参数，多字段在本机确认。切换服务商即选择其固定转写模型。",json!({"provider":{"enum":["mimo","qwen"]},"mimo_provider":{"enum":["mimo-api","mimo-token-plan"]},"qwen":options,"rpm":{"type":"integer","minimum":1,"maximum":90},"concurrency":{"type":"integer","minimum":1,"maximum":8},"slice_seconds":{"enum":crate::constants::SLICE_SECONDS_OPTIONS},"polish":{"type":"object","properties":{"provider":string,"model":string},"required":["provider","model"],"additionalProperties":false}}),&[]),
+        tool("configure","单次修改一个设置。qwen 接受局部参数，多字段在本机确认。切换服务商即选择其固定转写模型；MiMo 与 Qwen Flash 的并发和 RPM 独立配置。",json!({"provider":{"enum":["mimo","qwen"]},"mimo_provider":{"enum":["mimo-api","mimo-token-plan"]},"qwen":options,"mimo_concurrency":{"type":"integer","minimum":1,"maximum":crate::constants::MIMO_ASR_MAX_CONCURRENT},"mimo_rpm":{"type":"integer","minimum":1,"maximum":crate::constants::MIMO_ASR_RPM_LIMIT},"qwen_concurrency":{"type":"integer","minimum":1,"maximum":crate::constants::QWEN_ASR_MAX_CONCURRENT},"qwen_rpm":{"type":"integer","minimum":1,"maximum":crate::constants::QWEN_ASR_RPM_LIMIT},"slice_seconds":{"enum":crate::constants::SLICE_SECONDS_OPTIONS},"polish":{"type":"object","properties":{"provider":string,"model":string},"required":["provider","model"],"additionalProperties":false}}),&[]),
         tool("set_key","在应用内请求用户填写指定服务商的密钥。禁止在对话或参数中提供密钥。",json!({"provider":{"enum":["qwen","mimo-api","mimo-token-plan"]}}),&["provider"]),
         tool("queue","查看运行与排队任务",json!({}),&[]),
         tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，可传按批次的语种提示，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string,"language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4}}),&["paths","output_dir"]),
@@ -213,7 +213,7 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
         "capabilities"=>{
             let current=current_selection(&settings(h).await?);
             let models:Vec<_>=provider::get_providers().iter().map(|p|json!({"id":p.id,"asr":p.asr_models,"polish":p.chat_models})).collect();
-            Ok(json!({"current":current,"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"]},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false},"queue":dispatch_value(h,Command::Queue).await?}))
+            Ok(json!({"current":current,"providers":models,"qwen":{"model":FLASH,"max_seconds":300,"max_bytes":2000000000_u64,"mono":true,"languages":qwen::LANGUAGES,"language_hints_max":4,"speaker_scope":"chunk","timestamps":["sentence","word"],"speaker_excludes":["keep_dialect","language_hints"],"native_polish":"automatic","vocabulary_max":2000,"weights":[1,2,3,4,5,50],"super_words_max":50,"context_turns":5,"characters_per_turn":400,"response":["json","sse"],"rate_limits":{"official_rpm":crate::constants::QWEN_ASR_DOC_RPM,"official_tpm":Value::Null,"rpm_limit":crate::constants::QWEN_ASR_RPM_LIMIT,"max_concurrency":crate::constants::QWEN_ASR_MAX_CONCURRENT,"default_concurrency":crate::constants::QWEN_ASR_DEFAULT_CONCURRENT,"tpm_enforced":false}},"mimo":{"model":"mimo-v2.5-asr","max_slice_seconds":crate::constants::MAX_SLICE_SECONDS,"timestamps":false,"diarization":false,"rate_limits":{"official_rpm":crate::constants::MIMO_ASR_DOC_RPM,"official_tpm":crate::constants::MIMO_ASR_DOC_TPM,"rpm_limit":crate::constants::MIMO_ASR_RPM_LIMIT,"max_concurrency":crate::constants::MIMO_ASR_MAX_CONCURRENT,"default_concurrency":crate::constants::MIMO_ASR_MAX_CONCURRENT,"tpm_enforced":false}},"queue":dispatch_value(h,Command::Queue).await?}))
         }
         "settings"=>settings(h).await,
         "configure"=>configure(h,args).await,
@@ -256,6 +256,16 @@ mod tests {
         assert!(validate(&schema("configure"),&json!({"qwen":{"region":"cn-beijing"}})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"workspace_id":"ws-test"}})).is_err());
         assert!(validate(&schema("configure"),&json!({"qwen":{"language_hints":["zh"]}})).is_err());
+        assert!(validate(&schema("configure"),&json!({"mimo_concurrency":8})).is_ok());
+        assert!(validate(&schema("configure"),&json!({"mimo_concurrency":9})).is_err());
+        assert!(validate(&schema("configure"),&json!({"mimo_rpm":90})).is_ok());
+        assert!(validate(&schema("configure"),&json!({"mimo_rpm":91})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen_concurrency":32})).is_ok());
+        assert!(validate(&schema("configure"),&json!({"qwen_concurrency":33})).is_err());
+        assert!(validate(&schema("configure"),&json!({"qwen_rpm":540})).is_ok());
+        assert!(validate(&schema("configure"),&json!({"qwen_rpm":541})).is_err());
+        assert!(validate(&schema("configure"),&json!({"concurrency":2})).is_err());
+        assert!(validate(&schema("configure"),&json!({"rpm":60})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"]})).is_err());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out"})).is_ok());
         assert!(validate(&schema("submit"),&json!({"paths":["C:/a.wav"],"output_dir":"C:/out","language_hints":["zh","en"]})).is_ok());

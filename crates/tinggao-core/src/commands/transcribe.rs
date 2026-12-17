@@ -322,8 +322,9 @@ pub async fn resume_transcription(
         ));
     }
 
+    let is_flash = api_params.model == qwen::MODEL;
     let config: api::ApiConfig = api_params.into();
-    let limiter = &handle.asr;
+    let limiter = handle.asr_limiter(is_flash);
 
     // 生成新代际并条件式替换旧暂停条目（沿用 temp 与 checkpoint）
     let token = cancel::CancelToken::new();
@@ -402,7 +403,7 @@ pub async fn resume_transcription(
             }
         };
 
-        let _permit = match limiter.0.acquire_permit(&token).await {
+        let _permit = match limiter.acquire_permit(&token).await {
             Ok(p) => p,
             Err(_) => {
                 crate::info!("[{}] resume 排队等待许可时已取消", file_name);
@@ -415,7 +416,7 @@ pub async fn resume_transcription(
         let tagged = TaggedEmitter::new(handle.clone(), &file_id, op, &run_id, generation)
             .with_output(output.clone());
         let slice_start = std::time::Instant::now();
-        match upload(flash.as_mut(),&slice,&config,&tagged,&token,&limiter.0)
+        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter)
             .await
         {
             Ok(()) => {}
@@ -524,7 +525,6 @@ pub async fn process_and_transcribe(
     let op = operation;
     let language_hints = api_params.language_hints.clone();
     let config: api::ApiConfig = api_params.into();
-    let limiter = &handle.asr;
     let registry = &handle.registry;
 
     // 注册任务（含 operation + run_id）
@@ -564,6 +564,7 @@ pub async fn process_and_transcribe(
         }
     };
     let is_flash=flash.is_some();
+    let limiter=handle.asr_limiter(is_flash);
     if !path.exists() {
         let err_msg = format!("文件不存在: {}", file_path);
         envelope.emit(
@@ -691,7 +692,7 @@ pub async fn process_and_transcribe(
             total
         );
 
-        let _rate_permit = match limiter.0.acquire_permit(&token).await {
+        let _rate_permit = match limiter.acquire_permit(&token).await {
             Ok(p) => p,
             Err(_) => {
                 rx.take();
@@ -701,7 +702,7 @@ pub async fn process_and_transcribe(
 
         let tagged = TaggedEmitter::new(handle.clone(), &file_id, op, &run_id, generation)
             .with_output(output.clone());
-        match upload(flash.as_mut(),&slice,&config,&tagged,&token,&limiter.0)
+        match upload(flash.as_mut(),&slice,&config,&tagged,&token,limiter)
             .await
         {
             Ok(()) => crate::info!(

@@ -82,7 +82,8 @@ pub struct AppState {
     desktop: Desktop,
     pub config: config_store::SettingsRepository,
     prompts: prompt_store::PromptRepository,
-    asr: rate_limiter::AsrRateLimiter,
+    asr_mimo: rate_limiter::AsrRateLimiter,
+    asr_qwen: rate_limiter::AsrRateLimiter,
     chat: rate_limiter::ChatRateLimiter,
     registry: state::TaskRegistry,
     ffmpeg: Option<ffmpeg_exe::FfmpegBin>,
@@ -113,14 +114,44 @@ impl AppState {
         let (requests, rx) = mpsc::channel(64);
         let app = Arc::new(Self {
             paths, desktop, config, prompts, ffmpeg, requests,
-            asr: rate_limiter::create_asr_limiter(), chat: rate_limiter::create_chat_limiter(),
+            asr_mimo: rate_limiter::create_mimo_asr_limiter(),
+            asr_qwen: rate_limiter::create_qwen_asr_limiter(),
+            chat: rate_limiter::create_chat_limiter(),
             registry: state::TaskRegistry {tasks: Default::default()},
             events: Default::default(), changed: Notify::new(),
         });
         let cfg = business::load(&app)?;
-        app.asr.0.set_rpm(cfg.rpm);
-        queue::start(app.clone(), rx, cfg.concurrency)?;
+        app.apply_asr_limits(
+            cfg.mimo_concurrency,
+            cfg.mimo_rpm,
+            cfg.qwen_concurrency,
+            cfg.qwen_rpm,
+        );
+        queue::start(app.clone(), rx, cfg.active_asr_concurrency())?;
         Ok(app)
+    }
+
+    /// 分别更新 MiMo 与 Qwen Flash 的并发上限和 RPM 上限；两个限流器各自维护独立窗口。
+    pub(crate) fn apply_asr_limits(
+        &self,
+        mimo_concurrency: usize,
+        mimo_rpm: usize,
+        qwen_concurrency: usize,
+        qwen_rpm: usize,
+    ) {
+        self.asr_mimo.0.set_concurrency(mimo_concurrency);
+        self.asr_mimo.0.set_rpm(mimo_rpm);
+        self.asr_qwen.0.set_concurrency(qwen_concurrency);
+        self.asr_qwen.0.set_rpm(qwen_rpm);
+    }
+
+    /// 按任务实际使用的模型返回各自的限流器（Qwen Flash 与 MiMo 窗口互不共享）。
+    pub(crate) fn asr_limiter(&self, flash: bool) -> &rate_limiter::RateLimiter {
+        if flash {
+            &self.asr_qwen.0
+        } else {
+            &self.asr_mimo.0
+        }
     }
 }
 

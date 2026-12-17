@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 
 use crate::cancel::CancelToken;
 
@@ -9,16 +9,44 @@ use crate::cancel::CancelToken;
 #[derive(Debug)]
 pub struct PermitCancelled;
 
+struct ConcurrencyState {
+    active: usize,
+    limit: usize,
+}
+
+struct ConcurrencyGate {
+    state: Mutex<ConcurrencyState>,
+    notify: Notify,
+}
+
+/// 并发许可；Drop 时归还并发槽并唤醒等待者。
+pub struct Permit {
+    gate: Arc<ConcurrencyGate>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        {
+            let mut state = self.gate.state.lock().unwrap();
+            state.active = state.active.saturating_sub(1);
+        }
+        self.gate.notify.notify_waiters();
+    }
+}
+
 /// 速率控制器核心实现。
 ///
-/// B-07：并发槽（semaphore）与 RPM 记账拆分为两个独立入口——
+/// B-07：并发槽（可动态调整容量的 gate）与 RPM 记账拆分为两个独立入口——
 /// - `acquire_permit`：只占并发槽，调用方持有到本次请求结束；
 /// - `wait_rpm_slot`：滑动窗口 RPM 记账，必须在每次**真实请求**发出前调用，
 ///   修正原先「一个 permit 覆盖多次重试请求、实际 RPM 达配置 3-4 倍」的问题。
 ///
+/// MiMo 与 Qwen Flash 各持有一个独立 `RateLimiter`，各自维护独立的并发槽和
+/// 60 秒 RPM 窗口；应用不按 TPM 限流。
+///
 /// B-08：两个入口均可被 `CancelToken` 即时打断（排队 sleep 纳入 select）。
 pub struct RateLimiter {
-    semaphore: Arc<Semaphore>,
+    gate: Arc<ConcurrencyGate>,
     request_times: Mutex<VecDeque<std::time::Instant>>,
     rpm_limit: AtomicUsize,
 }
@@ -28,25 +56,51 @@ impl RateLimiter {
         self.rpm_limit.store(rpm.max(1), Ordering::Relaxed);
     }
 
+    /// 动态调整并发上限；调高时立即唤醒等待者，调低时不打断已持有许可的请求，
+    /// 后续请求需等活跃数降到新上限以下。
+    pub fn set_concurrency(&self, concurrency: usize) {
+        {
+            let mut state = self.gate.state.lock().unwrap();
+            state.limit = concurrency.max(1);
+        }
+        self.gate.notify.notify_waiters();
+    }
+
     pub fn new(max_concurrent: usize, rpm_limit: usize) -> Self {
         Self {
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            gate: Arc::new(ConcurrencyGate {
+                state: Mutex::new(ConcurrencyState {
+                    active: 0,
+                    limit: max_concurrent.max(1),
+                }),
+                notify: Notify::new(),
+            }),
             request_times: Mutex::new(VecDeque::new()),
             rpm_limit: AtomicUsize::new(rpm_limit),
         }
     }
 
     /// 获取并发许可，返回 permit（调用方持有直到请求完成）。
-    /// 等待期间响应取消；semaphore 仅在 app 生命周期内有效，不会被关闭。
+    /// 等待期间响应取消；许可由 gate 动态管理，可在运行中调整并发上限。
     pub async fn acquire_permit(
         &self,
         cancel: &CancelToken,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, PermitCancelled> {
-        tokio::select! {
-            permit = self.semaphore.clone().acquire_owned() => {
-                Ok(permit.expect("限流 semaphore 不应被关闭"))
+    ) -> Result<Permit, PermitCancelled> {
+        loop {
+            let notified = self.gate.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.gate.state.lock().unwrap();
+                if state.active < state.limit {
+                    state.active += 1;
+                    return Ok(Permit { gate: self.gate.clone() });
+                }
             }
-            _ = cancel.cancelled() => Err(PermitCancelled),
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = cancel.cancelled() => return Err(PermitCancelled),
+            }
         }
     }
 
@@ -93,16 +147,23 @@ impl RateLimiter {
     }
 }
 
-/// ASR 速率控制器（100 RPM API 上限，留 10% 余量 → 90 RPM，8 并发）
+/// ASR 速率控制器；MiMo 与 Qwen Flash 各持有独立实例，分别维护并发槽与 RPM 窗口。
 pub struct AsrRateLimiter(pub RateLimiter);
 
 /// Chat 速率控制器（Pro 系列 100 RPM，留 10% 余量 → 90 RPM，3 并发）
 pub struct ChatRateLimiter(pub RateLimiter);
 
-pub fn create_asr_limiter() -> AsrRateLimiter {
+pub fn create_mimo_asr_limiter() -> AsrRateLimiter {
     AsrRateLimiter(RateLimiter::new(
-        crate::constants::ASR_MAX_CONCURRENT,
-        crate::constants::ASR_RPM_LIMIT,
+        crate::constants::MIMO_ASR_MAX_CONCURRENT,
+        crate::constants::MIMO_ASR_RPM_LIMIT,
+    ))
+}
+
+pub fn create_qwen_asr_limiter() -> AsrRateLimiter {
+    AsrRateLimiter(RateLimiter::new(
+        crate::constants::QWEN_ASR_DEFAULT_CONCURRENT,
+        crate::constants::QWEN_ASR_RPM_LIMIT,
     ))
 }
 
@@ -166,6 +227,61 @@ mod tests {
         let r = limiter.wait_rpm_slot(&token).await;
         assert!(r.is_err(), "RPM 排队应被取消打断");
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn set_concurrency_widens_and_narrows_gate() {
+        let limiter = Arc::new(RateLimiter::new(1, 90));
+        let token = CancelToken::new();
+        let first = limiter.acquire_permit(&token).await.expect("占满并发槽");
+        let waiting_limiter = limiter.clone();
+        let waiting_token = CancelToken::new();
+        let waiter = tokio::spawn(async move {
+            let _permit = waiting_limiter.acquire_permit(&waiting_token).await?;
+            Ok::<(), PermitCancelled>(())
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished(), "并发槽已满时应等待");
+        limiter.set_concurrency(2);
+        let joined = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("调高并发上限应唤醒等待者")
+            .expect("等待任务不应 panic");
+        assert!(joined.is_ok(), "调高并发上限后应获得许可");
+
+        let second = limiter.acquire_permit(&token).await.expect("上限为 2 时第二个许可应成功");
+        let waiting_limiter = limiter.clone();
+        let waiting_token = CancelToken::new();
+        let waiter = tokio::spawn(async move {
+            let _permit = waiting_limiter.acquire_permit(&waiting_token).await?;
+            Ok::<(), PermitCancelled>(())
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        limiter.set_concurrency(1);
+        drop(first);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished(), "调低并发上限后活跃数仍达到新上限，应继续等待");
+        drop(second);
+        let joined = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("活跃数降到新上限以下应唤醒等待者")
+            .expect("等待任务不应 panic");
+        assert!(joined.is_ok());
+    }
+
+    #[tokio::test]
+    async fn independent_asr_limiters_keep_separate_rpm_windows() {
+        let mimo = RateLimiter::new(8, 1);
+        let qwen = RateLimiter::new(16, 1);
+        let token = CancelToken::new();
+        mimo.wait_rpm_slot(&token).await.expect("MiMo 首次请求应通过");
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            qwen.wait_rpm_slot(&token),
+        )
+        .await
+        .expect("Qwen 不应共享 MiMo 的 RPM 窗口")
+        .expect("未取消");
     }
 
     #[tokio::test]

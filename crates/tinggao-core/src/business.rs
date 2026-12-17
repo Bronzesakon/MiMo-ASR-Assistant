@@ -19,8 +19,10 @@ pub struct BusinessSettingsSnapshot {
     pub qwen: qwen::Options,
     pub qwen_configured: bool,
     pub qwen_key_revision: u64,
-    pub concurrency: usize,
-    pub rpm: usize,
+    pub mimo_concurrency: usize,
+    pub mimo_rpm: usize,
+    pub qwen_concurrency: usize,
+    pub qwen_rpm: usize,
     pub mcp_enabled: bool,
     pub executable: Option<PathBuf>,
 }
@@ -58,9 +60,13 @@ pub struct BusinessSettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qwen: Option<QwenOptionsPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<usize>,
+    pub mimo_concurrency: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rpm: Option<usize>,
+    pub mimo_rpm: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qwen_concurrency: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qwen_rpm: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_enabled: Option<bool>,
 }
@@ -68,7 +74,9 @@ pub struct BusinessSettingsPatch {
 impl BusinessSettingsPatch {
     pub fn is_empty(&self) -> bool {
         self.provider.is_none() && self.qwen.as_ref().is_none_or(QwenOptionsPatch::is_empty)
-            && self.concurrency.is_none() && self.rpm.is_none() && self.mcp_enabled.is_none()
+            && self.mimo_concurrency.is_none() && self.mimo_rpm.is_none()
+            && self.qwen_concurrency.is_none() && self.qwen_rpm.is_none()
+            && self.mcp_enabled.is_none()
     }
 }
 
@@ -79,10 +87,23 @@ pub struct Settings {
     pub provider: String,
     pub qwen: qwen::Options,
     pub qwen_key: SecretString,
-    pub concurrency: usize,
-    pub rpm: usize,
+    pub mimo_concurrency: usize,
+    pub mimo_rpm: usize,
+    pub qwen_concurrency: usize,
+    pub qwen_rpm: usize,
     pub mcp_enabled: bool,
     pub slice_seconds: u32,
+}
+
+impl Settings {
+    /// 当前选中转写模型对应的并发上限（用于队列限制；限流窗口由各模型独立实例维护）。
+    pub fn active_asr_concurrency(&self) -> usize {
+        if self.provider == "qwen" {
+            self.qwen_concurrency
+        } else {
+            self.mimo_concurrency
+        }
+    }
 }
 
 impl Default for Settings {
@@ -91,8 +112,10 @@ impl Default for Settings {
             provider: "mimo".into(),
             qwen: qwen::Options::default(),
             qwen_key: SecretString::default(),
-            concurrency: crate::constants::ASR_MAX_CONCURRENT,
-            rpm: crate::constants::ASR_RPM_LIMIT,
+            mimo_concurrency: crate::constants::MIMO_ASR_MAX_CONCURRENT,
+            mimo_rpm: crate::constants::MIMO_ASR_RPM_LIMIT,
+            qwen_concurrency: crate::constants::QWEN_ASR_DEFAULT_CONCURRENT,
+            qwen_rpm: crate::constants::QWEN_ASR_RPM_LIMIT,
             mcp_enabled: false,
             slice_seconds: crate::constants::DEFAULT_SLICE_SECONDS,
         }
@@ -105,8 +128,10 @@ impl std::fmt::Debug for Settings {
             .field("provider", &self.provider)
             .field("qwen", &"<omitted>")
             .field("qwen_key", &"<redacted>")
-            .field("concurrency", &self.concurrency)
-            .field("rpm", &self.rpm)
+            .field("mimo_concurrency", &self.mimo_concurrency)
+            .field("mimo_rpm", &self.mimo_rpm)
+            .field("qwen_concurrency", &self.qwen_concurrency)
+            .field("qwen_rpm", &self.qwen_rpm)
             .field("mcp_enabled", &self.mcp_enabled)
             .field("slice_seconds", &self.slice_seconds)
             .finish()
@@ -149,8 +174,10 @@ pub fn load(handle: &std::sync::Arc<AppState>) -> Result<Settings, String> {
             .qwen_key()
             .cloned()
             .unwrap_or_default(),
-        concurrency: runtime.business.concurrency,
-        rpm: runtime.business.rpm,
+        mimo_concurrency: runtime.business.mimo_concurrency,
+        mimo_rpm: runtime.business.mimo_rpm,
+        qwen_concurrency: runtime.business.qwen_concurrency,
+        qwen_rpm: runtime.business.qwen_rpm,
         mcp_enabled: runtime.business.mcp_enabled,
         slice_seconds: runtime.config.slice_seconds,
     })
@@ -177,7 +204,12 @@ pub fn business_update_typed(
         .take()
         .map(|mut key| SecretString::new(std::mem::take(&mut *key)));
     let snapshot = handle.config.update_business_typed(base, patch, qwen_key)?;
-    handle.asr.0.set_rpm(snapshot.rpm);
+    handle.apply_asr_limits(
+        snapshot.mimo_concurrency,
+        snapshot.mimo_rpm,
+        snapshot.qwen_concurrency,
+        snapshot.qwen_rpm,
+    );
     mcp::settings_changed();
     handle.changed.notify_one();
     Ok(snapshot)
@@ -227,7 +259,12 @@ fn update_with_secret(
     let snapshot = handle
         .config
         .update_business_with_key(base, patch, qwen_key)?;
-    handle.asr.0.set_rpm(snapshot.settings.rpm);
+    handle.apply_asr_limits(
+        snapshot.settings.mimo_concurrency,
+        snapshot.settings.mimo_rpm,
+        snapshot.settings.qwen_concurrency,
+        snapshot.settings.qwen_rpm,
+    );
     mcp::settings_changed();
     handle.changed.notify_one();
     serde_json::to_value(snapshot).map_err(|_| "无法加载业务设置".into())

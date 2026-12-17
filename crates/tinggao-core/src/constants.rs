@@ -35,10 +35,26 @@ pub const SLICE_CHANNEL_CAPACITY: usize = 12;
 // 限流（rate_limiter）
 // ============================================================
 
-/// ASR 并发上限（API 100 RPM 上限，留 10% 余量 → 90 RPM）
-pub const ASR_MAX_CONCURRENT: usize = 8;
-/// ASR 每分钟请求上限
-pub const ASR_RPM_LIMIT: usize = 90;
+// MiMo 与 Qwen Flash 是两个独立 ASR 模型：各自保存并发/RPM 配置，
+// 运行时各持有一个独立的 60 秒 RPM 滑动窗口与并发槽，互不占用额度。
+// 应用只按 RPM 与并发限流，不按 TPM 记账。
+
+/// 官方 MiMo v2.5 ASR 限流（本地《API接口规范文档》）：RPM 100，TPM 10K。
+pub const MIMO_ASR_DOC_RPM: usize = 100;
+pub const MIMO_ASR_DOC_TPM: usize = 10_000;
+/// MiMo 并发上限（应用侧保守值；官方未给出并发上限）
+pub const MIMO_ASR_MAX_CONCURRENT: usize = 8;
+/// MiMo 每分钟请求上限（官方 100 RPM，留 10% 余量 → 90 RPM）
+pub const MIMO_ASR_RPM_LIMIT: usize = 90;
+
+/// 官方 Qwen Audio 3.1 Flash 限流（北京/新加坡）：600 RPM；官方 ASR 限流表未列出 TPM。
+pub const QWEN_ASR_DOC_RPM: usize = 600;
+/// Qwen 默认并发（应用侧默认值；官方未公布并发上限）
+pub const QWEN_ASR_DEFAULT_CONCURRENT: usize = 16;
+/// Qwen 并发上限（应用侧保守值；官方未公布并发上限）
+pub const QWEN_ASR_MAX_CONCURRENT: usize = 32;
+/// Qwen 每分钟请求上限（官方 600 RPM，留 10% 余量 → 540 RPM）
+pub const QWEN_ASR_RPM_LIMIT: usize = 540;
 
 /// Chat 并发上限（Pro 系列 100 RPM，留 10% 余量 → 90 RPM）
 pub const CHAT_MAX_CONCURRENT: usize = 3;

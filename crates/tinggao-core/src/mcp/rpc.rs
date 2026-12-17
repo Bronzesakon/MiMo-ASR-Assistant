@@ -165,7 +165,7 @@ impl Audit {
         match self.method.as_str() {
             "task" | "records" | "export" | "open_output" | "polish" | "cancel_polish" => self.tasks(args),
             "configure" | "set_key" => {
-                for key in ["provider", "mimo_provider", "qwen", "concurrency", "rpm", "slice_seconds", "polish"] {
+                for key in ["provider", "mimo_provider", "qwen", "mimo_concurrency", "mimo_rpm", "qwen_concurrency", "qwen_rpm", "slice_seconds", "polish"] {
                     if args.get(key).is_some() { self.fields.push(key); }
                 }
                 for key in ["speaker_diarization_enabled", "keep_dialect", "vocabulary", "vocabulary_id", "context"] {

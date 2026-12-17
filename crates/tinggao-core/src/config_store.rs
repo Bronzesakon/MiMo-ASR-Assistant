@@ -14,6 +14,9 @@ use crate::{config as cfg, dpapi, provider, qwen, Paths};
 
 pub const SETTINGS_SCHEMA_VERSION: u64 = 2;
 const ALLOWED_SLICE_SECONDS: &[u32] = &[10, 30, 60, 150];
+/// v2 旧版共享并发/RPM 字段的默认值；迁移到按模型独立字段时用于识别未改动配置。
+const LEGACY_SHARED_CONCURRENCY_DEFAULT: usize = 8;
+const LEGACY_SHARED_RPM_DEFAULT: usize = 90;
 
 /// 持有明文凭据的唯一字符串类型。底层 Zeroizing<String> 在 Drop 时清零；
 /// 序列化只用于构造整体 DPAPI 明文文档，不用于任何 UI 快照。
@@ -148,8 +151,10 @@ impl fmt::Debug for Credentials {
 pub(crate) struct BusinessSettings {
     pub provider: String,
     pub qwen: qwen::Options,
-    pub concurrency: usize,
-    pub rpm: usize,
+    pub mimo_concurrency: usize,
+    pub mimo_rpm: usize,
+    pub qwen_concurrency: usize,
+    pub qwen_rpm: usize,
     pub mcp_enabled: bool,
 }
 
@@ -158,8 +163,10 @@ impl Default for BusinessSettings {
         Self {
             provider: "mimo".into(),
             qwen: qwen::Options::default(),
-            concurrency: crate::constants::ASR_MAX_CONCURRENT,
-            rpm: crate::constants::ASR_RPM_LIMIT,
+            mimo_concurrency: crate::constants::MIMO_ASR_MAX_CONCURRENT,
+            mimo_rpm: crate::constants::MIMO_ASR_RPM_LIMIT,
+            qwen_concurrency: crate::constants::QWEN_ASR_DEFAULT_CONCURRENT,
+            qwen_rpm: crate::constants::QWEN_ASR_RPM_LIMIT,
             mcp_enabled: false,
         }
     }
@@ -621,8 +628,10 @@ fn business_snapshot_typed_from_doc(doc: &SettingsDocument) -> crate::business::
         qwen: settings.qwen,
         qwen_configured: snapshot.qwen_configured,
         qwen_key_revision: snapshot.qwen_key_revision,
-        concurrency: settings.concurrency,
-        rpm: settings.rpm,
+        mimo_concurrency: settings.mimo_concurrency,
+        mimo_rpm: settings.mimo_rpm,
+        qwen_concurrency: settings.qwen_concurrency,
+        qwen_rpm: settings.qwen_rpm,
         mcp_enabled: settings.mcp_enabled,
         executable: snapshot.executable,
     }
@@ -714,8 +723,10 @@ fn load_repository(path: &Path) -> SettingsRepoState {
     }
 }
 
-/// 旧版曾持久化 Qwen 连接字段、SSE 开关与 MCP 工作区/默认输出目录；现在这些配置已移除，
-/// 仅在加载时清洗，不再暴露到结构或接口，原文件在未保存前保持不变。
+/// 旧版曾持久化 Qwen 连接字段、SSE 开关、MCP 工作区/默认输出目录与共享并发/RPM；
+/// 这些旧字段仅在加载时清洗，原文件在未保存前保持不变。
+/// 共享并发/RPM 迁移到两个 ASR 模型：MiMo 沿用旧值；Qwen 若旧值为未改动的默认值
+/// 8/90，则采用 Qwen 自己的默认 16 并发/540 RPM，否则保留用户显式设置的旧值。
 fn strip_legacy_settings_fields(value: &mut Value) {
     let Some(business) = value.get_mut("business").and_then(Value::as_object_mut) else {
         return;
@@ -726,6 +737,34 @@ fn strip_legacy_settings_fields(value: &mut Value) {
     if let Some(qwen) = business.get_mut("qwen").and_then(Value::as_object_mut) {
         for field in ["region", "workspace_id", "base_url", "sse", "language_hints"] {
             qwen.remove(field);
+        }
+    }
+    let legacy_concurrency = business.remove("concurrency");
+    let legacy_rpm = business.remove("rpm");
+    if let Some(legacy) = legacy_concurrency {
+        if !business.contains_key("mimo_concurrency") {
+            business.insert("mimo_concurrency".into(), legacy.clone());
+        }
+        if !business.contains_key("qwen_concurrency") {
+            let migrated = if legacy.as_u64() == Some(LEGACY_SHARED_CONCURRENCY_DEFAULT as u64) {
+                Value::from(crate::constants::QWEN_ASR_DEFAULT_CONCURRENT)
+            } else {
+                legacy
+            };
+            business.insert("qwen_concurrency".into(), migrated);
+        }
+    }
+    if let Some(legacy) = legacy_rpm {
+        if !business.contains_key("mimo_rpm") {
+            business.insert("mimo_rpm".into(), legacy.clone());
+        }
+        if !business.contains_key("qwen_rpm") {
+            let migrated = if legacy.as_u64() == Some(LEGACY_SHARED_RPM_DEFAULT as u64) {
+                Value::from(crate::constants::QWEN_ASR_RPM_LIMIT)
+            } else {
+                legacy
+            };
+            business.insert("qwen_rpm".into(), migrated);
         }
     }
 }
@@ -847,10 +886,12 @@ fn normalize_polish_config(config: &mut AppConfig) {
 fn validate_business(doc: &SettingsDocument) -> Result<(), String> {
     let settings = &doc.business;
     if !matches!(settings.provider.as_str(), "qwen" | "mimo")
-        || !(1..=crate::constants::ASR_MAX_CONCURRENT).contains(&settings.concurrency)
-        || !(1..=crate::constants::ASR_RPM_LIMIT).contains(&settings.rpm)
+        || !(1..=crate::constants::MIMO_ASR_MAX_CONCURRENT).contains(&settings.mimo_concurrency)
+        || !(1..=crate::constants::MIMO_ASR_RPM_LIMIT).contains(&settings.mimo_rpm)
+        || !(1..=crate::constants::QWEN_ASR_MAX_CONCURRENT).contains(&settings.qwen_concurrency)
+        || !(1..=crate::constants::QWEN_ASR_RPM_LIMIT).contains(&settings.qwen_rpm)
     {
-        return Err("请检查服务商、并发和每分钟请求上限".into());
+        return Err("请检查服务商、MiMo/Qwen 并发和每分钟请求上限".into());
     }
     settings.qwen.validate()?;
     if let Some(key) = doc.credentials.qwen_key() {
@@ -946,8 +987,10 @@ fn business_typed_conflict(
     patch: &crate::business::BusinessSettingsPatch,
 ) -> bool {
     typed_field_conflict(&current.provider, &base.provider, patch.provider.as_ref())
-        || typed_field_conflict(&current.concurrency, &base.concurrency, patch.concurrency.as_ref())
-        || typed_field_conflict(&current.rpm, &base.rpm, patch.rpm.as_ref())
+        || typed_field_conflict(&current.mimo_concurrency, &base.mimo_concurrency, patch.mimo_concurrency.as_ref())
+        || typed_field_conflict(&current.mimo_rpm, &base.mimo_rpm, patch.mimo_rpm.as_ref())
+        || typed_field_conflict(&current.qwen_concurrency, &base.qwen_concurrency, patch.qwen_concurrency.as_ref())
+        || typed_field_conflict(&current.qwen_rpm, &base.qwen_rpm, patch.qwen_rpm.as_ref())
         || typed_field_conflict(&current.mcp_enabled, &base.mcp_enabled, patch.mcp_enabled.as_ref())
         || patch.qwen.as_ref().is_some_and(|patch| {
             typed_field_conflict(&current.qwen.speaker_diarization_enabled, &base.qwen.speaker_diarization_enabled, patch.speaker_diarization_enabled.as_ref())
@@ -970,8 +1013,10 @@ fn apply_business_typed_patch(
         validate_qwen_key(secret.expose())?;
     }
     if let Some(provider) = &patch.provider { doc.business.provider.clone_from(provider); }
-    if let Some(concurrency) = patch.concurrency { doc.business.concurrency = concurrency; }
-    if let Some(rpm) = patch.rpm { doc.business.rpm = rpm; }
+    if let Some(concurrency) = patch.mimo_concurrency { doc.business.mimo_concurrency = concurrency; }
+    if let Some(rpm) = patch.mimo_rpm { doc.business.mimo_rpm = rpm; }
+    if let Some(concurrency) = patch.qwen_concurrency { doc.business.qwen_concurrency = concurrency; }
+    if let Some(rpm) = patch.qwen_rpm { doc.business.qwen_rpm = rpm; }
     if let Some(enabled) = patch.mcp_enabled { doc.business.mcp_enabled = enabled; }
     if let Some(qwen) = &patch.qwen {
         let options = &mut doc.business.qwen;
@@ -1155,13 +1200,26 @@ mod tests {
         doc.business.provider = "unsupported".into();
         assert!(validate_business(&doc).is_err());
 
-        let mut doc = SettingsDocument::default_doc();
-        doc.business.concurrency = 0;
-        assert!(validate_business(&doc).is_err());
+        let assert_invalid = |mutate: fn(&mut BusinessSettings)| {
+            let mut doc = SettingsDocument::default_doc();
+            mutate(&mut doc.business);
+            assert!(validate_business(&doc).is_err());
+        };
+        assert_invalid(|business| business.mimo_concurrency = 0);
+        assert_invalid(|business| business.mimo_concurrency = crate::constants::MIMO_ASR_MAX_CONCURRENT + 1);
+        assert_invalid(|business| business.mimo_rpm = 0);
+        assert_invalid(|business| business.mimo_rpm = crate::constants::MIMO_ASR_RPM_LIMIT + 1);
+        assert_invalid(|business| business.qwen_concurrency = 0);
+        assert_invalid(|business| business.qwen_concurrency = crate::constants::QWEN_ASR_MAX_CONCURRENT + 1);
+        assert_invalid(|business| business.qwen_rpm = 0);
+        assert_invalid(|business| business.qwen_rpm = crate::constants::QWEN_ASR_RPM_LIMIT + 1);
 
         let mut doc = SettingsDocument::default_doc();
-        doc.business.rpm = 0;
-        assert!(validate_business(&doc).is_err());
+        doc.business.mimo_concurrency = crate::constants::MIMO_ASR_MAX_CONCURRENT;
+        doc.business.mimo_rpm = crate::constants::MIMO_ASR_RPM_LIMIT;
+        doc.business.qwen_concurrency = crate::constants::QWEN_ASR_MAX_CONCURRENT;
+        doc.business.qwen_rpm = crate::constants::QWEN_ASR_RPM_LIMIT;
+        assert!(validate_business(&doc).is_ok());
     }
 
     #[test]
@@ -1251,6 +1309,58 @@ mod tests {
                 .insert(removed.into(), serde_json::json!("C:/"));
             assert!(apply_business_patch(&mut doc, &mut patch, None).is_err());
         }
+    }
+
+    #[test]
+    fn legacy_shared_limits_migrate_to_independent_model_limits() {
+        let defaults = serde_json::json!({
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "revision": 3,
+            "business": {"provider": "qwen", "concurrency": 8, "rpm": 90}
+        });
+        let doc = decode_document(&encrypted_document(&defaults)).unwrap();
+        assert_eq!(doc.business.mimo_concurrency, crate::constants::MIMO_ASR_MAX_CONCURRENT);
+        assert_eq!(doc.business.mimo_rpm, crate::constants::MIMO_ASR_RPM_LIMIT);
+        assert_eq!(doc.business.qwen_concurrency, crate::constants::QWEN_ASR_DEFAULT_CONCURRENT);
+        assert_eq!(doc.business.qwen_rpm, crate::constants::QWEN_ASR_RPM_LIMIT);
+        let serialized = serde_json::to_value(&doc).unwrap();
+        assert!(serialized["business"].get("concurrency").is_none());
+        assert!(serialized["business"].get("rpm").is_none());
+
+        let custom = serde_json::json!({
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "revision": 4,
+            "business": {"provider": "mimo", "concurrency": 4, "rpm": 30}
+        });
+        let doc = decode_document(&encrypted_document(&custom)).unwrap();
+        assert_eq!(doc.business.mimo_concurrency, 4);
+        assert_eq!(doc.business.mimo_rpm, 30);
+        assert_eq!(doc.business.qwen_concurrency, 4);
+        assert_eq!(doc.business.qwen_rpm, 30);
+    }
+
+    #[tokio::test]
+    async fn typed_business_patch_updates_provider_limits_independently() {
+        let (paths, _temp) = test_paths("independent-limits");
+        let repo = SettingsRepository::init(&paths);
+        let base = repo.business_snapshot_typed();
+        let patch: crate::business::BusinessSettingsPatch =
+            serde_json::from_value(serde_json::json!({"qwen_concurrency": 20, "qwen_rpm": 300}))
+                .unwrap();
+        assert!(!patch.is_empty());
+        let snapshot = repo.update_business_typed(Some(base.clone()), patch, None).unwrap();
+        assert_eq!(snapshot.qwen_concurrency, 20);
+        assert_eq!(snapshot.qwen_rpm, 300);
+        assert_eq!(snapshot.mimo_concurrency, base.mimo_concurrency);
+        assert_eq!(snapshot.mimo_rpm, base.mimo_rpm);
+        assert!(serde_json::from_value::<crate::business::BusinessSettingsPatch>(
+            serde_json::json!({"concurrency": 2})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<crate::business::BusinessSettingsPatch>(
+            serde_json::json!({"rpm": 60})
+        )
+        .is_err());
     }
 
     #[test]

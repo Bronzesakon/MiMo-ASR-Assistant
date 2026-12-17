@@ -16,7 +16,7 @@ pub const LANGUAGES: &[&str] = &[
     "mr", "ml", "ne", "ky", "az", "ka", "hy", "sl", "sq", "et", "lv", "lt", "ca", "eu", "gl", "or",
     "dv", "as", "kmr", "tig", "fy", "ba", "be", "tt", "ia", "mhr", "tok",
 ];
-const MODEL: &str = "qwen-audio-3.1-asr-flash";
+pub(crate) const MODEL: &str = "qwen-audio-3.1-asr-flash";
 pub const BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
 pub const ENDPOINT: &str =
     "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
