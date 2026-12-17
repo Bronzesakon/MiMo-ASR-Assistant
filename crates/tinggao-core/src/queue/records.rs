@@ -225,8 +225,15 @@ impl TaskRecord {
             }
             Some(TerminalEvent::Failed(Some(crate::state::TaskFailurePayload::Polish(error)))) => {
                 self.fail(true);
-                if error.retryable {
-                    self.error = Some("规整失败（可重试）".into());
+                let detail = crate::api::sanitize_error_text(&error.error, 500, None);
+                if detail.is_empty() {
+                    self.error = Some(if error.retryable {
+                        "规整失败（可重试）"
+                    } else {
+                        "规整失败"
+                    }.into());
+                } else {
+                    self.error = Some(detail);
                 }
             }
             Some(TerminalEvent::Failed(None)) | None => self.fail(mail.polish),

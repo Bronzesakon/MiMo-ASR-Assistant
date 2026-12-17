@@ -23,6 +23,7 @@ use windows_sys::{
 };
 
 pub const TITLE: &str = "听稿";
+pub const BOLD_FAMILY: &str = "tinggao-bold";
 
 pub struct Instance(HANDLE);
 impl Drop for Instance {
@@ -103,6 +104,32 @@ pub fn fonts(ctx: &egui::Context) -> io::Result<String> {
         }
         loaded.push(file);
         break;
+    }
+
+    let mut bold = Vec::new();
+    for (file, key) in [("segoeuib.ttf", "segoeui-bold"), ("msyhbd.ttc", "microsoft-yahei-bold")] {
+        let Ok(data) = std::fs::read(dir.join(file)) else {
+            continue;
+        };
+        definitions
+            .font_data
+            .insert(key.into(), Arc::new(FontData::from_owned(data)));
+        bold.push(key.to_owned());
+        loaded.push(file);
+    }
+    if !bold.is_empty() {
+        // Bold glyphs first, then the regular proportional chain so missing glyphs
+        // still render as readable text instead of tofu boxes.
+        if let Some(regular) = definitions.families.get(&FontFamily::Proportional) {
+            for key in regular {
+                if !bold.contains(key) {
+                    bold.push(key.clone());
+                }
+            }
+        }
+        definitions
+            .families
+            .insert(FontFamily::Name(BOLD_FAMILY.into()), bold);
     }
 
     if loaded.is_empty() {

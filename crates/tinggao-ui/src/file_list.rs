@@ -216,6 +216,7 @@ impl FileList {
             .max_height(list_height)
             .min_scrolled_height(list_height)
             .auto_shrink([false, false])
+            .wheel_scroll_multiplier(Vec2::splat(design::FILE_LIST_WHEEL_MULTIPLIER))
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;

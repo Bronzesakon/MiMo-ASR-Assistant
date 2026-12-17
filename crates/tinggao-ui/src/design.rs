@@ -25,6 +25,13 @@ pub const MOTION_FAST: f32 = 0.12;
 pub const MOTION_NORMAL: f32 = 0.20;
 pub const MOTION_SLOW: f32 = 0.25;
 
+/// 原生 egui 默认每格滚轮仅移动 40 逻辑像素；旧 Vue/WebView2 一行约 40px、
+/// 系统默认每格 3 行，即约 120px。统一调到旧版手感。
+pub const WHEEL_LINE_SCROLL_SPEED: f32 = 120.0;
+
+/// 左侧文件栏保留旧版（egui 原生）每格 40px 的滚动速度，不受全局调整影响。
+pub const FILE_LIST_WHEEL_MULTIPLIER: f32 = 40.0 / WHEEL_LINE_SCROLL_SPEED;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Theme { System, Light, Dark }
 impl Theme {
@@ -221,6 +228,9 @@ fn sig(color: Color32) -> [u8; 4] {
 pub fn install(ctx: &egui::Context) {
     style(ctx, egui::Theme::Dark, Palette::dark());
     style(ctx, egui::Theme::Light, Palette::light());
+    ctx.options_mut(|options| {
+        options.input_options.line_scroll_speed = WHEEL_LINE_SCROLL_SPEED;
+    });
     let signature = (sig(system_window_color(true)), sig(system_window_color(false)));
     *INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signature);
 }
@@ -263,5 +273,15 @@ mod tests {
     #[test]
     fn fixed_sidebar_keeps_workspace_usable() {
         for w in [960.0, 1200.0, 1920.0, 3840.0] { assert_eq!(sidebar_width(w), 280.0); assert!(w - sidebar_width(w) >= 680.0); }
+    }
+    #[test]
+    fn wheel_scroll_matches_legacy_webview_speed() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let speed = ctx.options(|options| options.input_options.line_scroll_speed);
+        assert_eq!(speed, WHEEL_LINE_SCROLL_SPEED);
+        let file_list_speed = speed * FILE_LIST_WHEEL_MULTIPLIER;
+        assert!((file_list_speed - 40.0).abs() < 0.01, "左侧文件栏應保持原来的 40px/格");
+        assert!(speed >= 100.0, "每格滚轮至少应达到 WebView2 约 100~120px 的步长");
     }
 }

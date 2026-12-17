@@ -31,8 +31,13 @@ pub const TITLE_MAX_CHARS: usize = 24;
 /// 正文长度上限（Unicode 字符计数）
 pub const CONTENT_MAX_CHARS: usize = 4000;
 
-/// 内置默认规整提示词（全应用唯一一份，前端不得复制）
-pub const DEFAULT_POLISH_PROMPT: &str = "你是一名专业的语音转写文本编辑。请对用户提供的语音转写结果进行忠实规整，并严格遵循以下要求：\n\n1. 结合上下文修正明显的语音识别错误、错别字、同音误写以及专业术语错误。\n2. 删除无实际语义的语气词、口头禅和明显的口语重复，但必须保留所有有效信息、观点、事实、数字、专有名词和逻辑关系。\n3. 优化标点、断句和段落结构，使文本自然、清晰、易读。\n4. 不得新增原文没有的事实，不得总结、概括、缩写或省略有效内容，不得改变原意。\n5. 使用规范的 Markdown 格式输出；根据内容合理使用标题、段落、列表和引用，但不要为了格式而改变内容结构。\n6. 只输出规整后的完整正文，不要解释修改过程，不要添加前言、结语或免责声明。";
+/// 内置默认规整提示词（全应用唯一一份，前端不得复制）。
+/// 用户把规整结果当作完整讲稿/逐字稿使用：显式禁止摘要化、提纲化与模型自加“注：”说明。
+pub const DEFAULT_POLISH_PROMPT: &str = "你是一名专业的语音转写文本编辑。用户希望你提供可直接使用的完整讲稿（逐字稿），而不是摘要、笔记或内容概述。请对用户提供的语音转写结果做忠实、完整的规整，并严格遵循以下要求：\n\n1. 结合上下文修正明显的语音识别错误、错别字、同音误写以及专业术语、专有名词错误；不得改动说话人的观点、事实、数字、人名、地名、机构名、引用或举例。\n2. 只删除完全没有语义的单个语气词（如“嗯”“啊”“呃”）和口吃造成的孤立重复。不要删除重复强调、解释、举例、过渡、转折、补充说明或完整的口语表达；凡是承载信息、观点、事实、数字、专有名词、逻辑关系或论证过程的内容都必须保留，不得压缩、合并或改写为要点。\n3. 优化标点、断句和自然段划分，保持原文的讲述顺序和细节密度。请以自然段输出，不要使用标题、编号列表、项目符号或表格把讲稿改写成提纲、笔记或摘要，除非原文本身就是提纲结构。\n4. 不得新增原文没有的事实、评价或结论，不得总结、概括、缩写、改写为摘要，也不得改变原意。规整后的正文篇幅应与原转写相近，仅因删除无意义语气词和口吃而略有减少；如果输出明显短于原文，说明遗漏了有效内容，必须补全后再输出。\n5. 只输出规整后的完整正文。不要输出前言、结语、说明、注释、修改过程、免责声明或“注：……”“说明：……”之类的附加文字，也不要用括号补充原文没有的解释。";
+
+/// 已发布过的旧版默认提示词：仅在用户从未修改内置默认项时自动迁移到新版；
+/// 用户改过的默认项与自定义提示词保持不变，旧主文件由原子写备份为 `.bak`。
+const LEGACY_DEFAULT_POLISH_PROMPT: &str = "你是一名专业的语音转写文本编辑。请对用户提供的语音转写结果进行忠实规整，并严格遵循以下要求：\n\n1. 结合上下文修正明显的语音识别错误、错别字、同音误写以及专业术语错误。\n2. 删除无实际语义的语气词、口头禅和明显的口语重复，但必须保留所有有效信息、观点、事实、数字、专有名词和逻辑关系。\n3. 优化标点、断句和段落结构，使文本自然、清晰、易读。\n4. 不得新增原文没有的事实，不得总结、概括、缩写或省略有效内容，不得改变原意。\n5. 使用规范的 Markdown 格式输出；根据内容合理使用标题、段落、列表和引用，但不要为了格式而改变内容结构。\n6. 只输出规整后的完整正文，不要解释修改过程，不要添加前言、结语或免责声明。";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptEntry {
@@ -217,6 +222,38 @@ fn atomic_write_document_no_backup(dir: &Path, doc: &PromptDocument) -> std::io:
     write_document(dir, doc, false)
 }
 
+/// 仅当内置默认条目仍是已发布的旧版原文时迁移到新版默认提示词。
+/// 用户手动修改过的默认项、自定义条目、当前选择与排序全部保持不变；
+/// 旧 `prompts.v2.json` 由 `atomic_write_document` 备份为 `.bak`。
+fn migrate_legacy_default_prompt(dir: &Path, doc: &mut PromptDocument) {
+    let needs_migration = doc.prompts.iter().any(|entry| {
+        entry.id == BUILTIN_DEFAULT_ID && entry.content == LEGACY_DEFAULT_POLISH_PROMPT
+    });
+    if !needs_migration {
+        return;
+    }
+    let mut migrated = doc.clone();
+    if let Some(entry) = migrated
+        .prompts
+        .iter_mut()
+        .find(|entry| entry.id == BUILTIN_DEFAULT_ID)
+    {
+        entry.content = DEFAULT_POLISH_PROMPT.to_string();
+    }
+    if validate_document(&migrated).is_err() {
+        return;
+    }
+    match atomic_write_document(dir, &migrated) {
+        Ok(()) => {
+            *doc = migrated;
+            crate::info!("[prompts] 内置默认提示词已更新，旧文件已保留为备份");
+        }
+        Err(e) => {
+            crate::warn!("[prompts] 内置默认提示词迁移写盘失败，继续使用旧内容: {}", e);
+        }
+    }
+}
+
 /// 损坏证据保留：把损坏的主文件/备份重命名为带 UTC 时间戳的 corrupt 副本
 fn preserve_corrupt_evidence(dir: &Path) {
     let timestamp = crate::log::utc_compact_timestamp();
@@ -286,7 +323,8 @@ impl PromptRepository {
                 .ok()
                 .map(|t| parse_document(&t))
             {
-                Some(Ok(doc)) => {
+                Some(Ok(mut doc)) => {
+                    migrate_legacy_default_prompt(dir, &mut doc);
                     crate::info!("[prompts] 加载主文件成功，共 {} 条", doc.prompts.len());
                     return (doc, None, None);
                 }
@@ -586,6 +624,66 @@ mod tests {
         assert_eq!(doc.prompts[0].content, DEFAULT_POLISH_PROMPT);
         assert_eq!(std::fs::read_to_string(&legacy_config).unwrap(), config_text);
         assert_eq!(std::fs::read_to_string(&legacy_prompts).unwrap(), prompts_text);
+        cleanup(&dir);
+    }
+
+    // ---------- 默认提示词迁移 ----------
+
+    #[test]
+    fn default_prompt_forbids_summaries_outlines_and_model_notes() {
+        for needle in [
+            "不是摘要、笔记或内容概述",
+            "不要使用标题、编号列表、项目符号或表格",
+            "不得总结、概括、缩写、改写为摘要",
+            "“注：……”“说明：……”",
+            "规整后的正文篇幅应与原转写相近",
+        ] {
+            assert!(DEFAULT_POLISH_PROMPT.contains(needle), "默认提示词缺少约束: {needle}");
+        }
+        assert_ne!(DEFAULT_POLISH_PROMPT, LEGACY_DEFAULT_POLISH_PROMPT);
+    }
+
+    #[test]
+    fn migrates_untouched_legacy_default_and_keeps_custom_prompts() {
+        let dir = test_dir("migrate_default");
+        let mut doc = default_document();
+        doc.prompts[0].content = LEGACY_DEFAULT_POLISH_PROMPT.to_string();
+        doc.prompts.push(PromptEntry {
+            id: "custom-1".into(),
+            title: "课堂讲稿".into(),
+            content: "用户自定义正文".into(),
+            is_default: false,
+        });
+        doc.selected_prompt_id = "custom-1".into();
+        atomic_write_document_no_backup(&dir, &doc).unwrap();
+
+        let repo = PromptRepository::open(dir.clone());
+        let loaded = tokio_block(repo.load()).unwrap();
+        assert_eq!(loaded.prompts[0].content, DEFAULT_POLISH_PROMPT);
+        assert_eq!(loaded.prompts[0].title, BUILTIN_DEFAULT_TITLE);
+        assert_eq!(loaded.prompts.len(), 2);
+        assert_eq!(loaded.prompts[1].id, "custom-1");
+        assert_eq!(loaded.prompts[1].title, "课堂讲稿");
+        assert_eq!(loaded.prompts[1].content, "用户自定义正文");
+        assert_eq!(loaded.selected_prompt_id, "custom-1");
+        let backup = std::fs::read_to_string(dir.join(BAK_FILE)).unwrap();
+        assert!(backup.contains("使用规范的 Markdown 格式输出"), "旧提示词文件应保留在 .bak");
+        let disk = parse_document(&std::fs::read_to_string(dir.join(MAIN_FILE)).unwrap()).unwrap();
+        assert_eq!(disk, loaded);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn keeps_user_modified_default_prompt_unchanged() {
+        let dir = test_dir("keep_edited_default");
+        let mut doc = default_document();
+        doc.prompts[0].content = "我手动修改过的默认提示词".into();
+        atomic_write_document_no_backup(&dir, &doc).unwrap();
+
+        let repo = PromptRepository::open(dir.clone());
+        let loaded = tokio_block(repo.load()).unwrap();
+        assert_eq!(loaded.prompts[0].content, "我手动修改过的默认提示词");
+        assert!(!dir.join(BAK_FILE).exists(), "未迁移时不应重写或覆盖备份");
         cleanup(&dir);
     }
 

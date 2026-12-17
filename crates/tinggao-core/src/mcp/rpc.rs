@@ -6,6 +6,8 @@ use tokio::time::timeout;
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 // 覆盖队列与导出操作的 UI 往返，仍短于代理超时。
 const CALL_TIMEOUT: Duration = Duration::from_secs(55);
+// 小对象同时保留 structuredContent 兼容旧客户端；大结果只返回一份 JSON 文本，避免响应接近翻倍。
+const STRUCTURED_CONTENT_LIMIT: usize = 64 * 1024;
 
 pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
@@ -35,8 +37,9 @@ fn success(id: &Value, result: Value) -> Value {
 
 fn tool_result(id: &Value, value: Value, failed: bool) -> Value {
     let text = match &value { Value::String(s) => s.clone(), _ => value.to_string() };
+    let structured = (!failed && value.is_object() && text.len() <= STRUCTURED_CONTENT_LIMIT).then_some(value);
     let mut result = json!({"content":[{"type":"text", "text":text}], "isError":failed});
-    if !failed && value.is_object() { result["structuredContent"] = value; }
+    if let Some(value) = structured { result["structuredContent"] = value; }
     success(id, result)
 }
 
@@ -245,6 +248,23 @@ mod tests {
         let response = state.route(call, true, &mut audit, |_, _| std::future::pending()).await.unwrap();
         assert_eq!(response["error"]["code"], -32002);
         assert_eq!(response["id"], "test");
+    }
+
+    #[test]
+    fn large_object_results_are_not_duplicated() {
+        let value = json!({"text": "x".repeat(100_000), "polished_text": "y".repeat(100_000)});
+        let response = tool_result(&json!("large"), value, false);
+        assert!(response["result"].get("structuredContent").is_none());
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["text"].as_str().unwrap().len(), 100_000);
+        assert_eq!(parsed["polished_text"].as_str().unwrap().len(), 100_000);
+        let encoded = serde_json::to_vec(&response).unwrap();
+        assert!(encoded.len() < 230_000, "大结果仍被重复承载: {} 字节", encoded.len());
+        let small = tool_result(&json!("small"), json!({"ok": true}), false);
+        assert_eq!(small["result"]["structuredContent"]["ok"], true);
+        let listed = tool_result(&json!("list"), json!([{"id": "a"}]), false);
+        assert!(listed["result"].get("structuredContent").is_none());
     }
 
     #[tokio::test]

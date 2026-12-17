@@ -60,8 +60,20 @@ fn controls(status: TaskStatus, has_text: bool, pending: bool) -> Controls {
 
 const SCROLL_LEAVE_GAP: f32 = 60.0;
 const SCROLL_RETURN_GAP: f32 = 8.0;
+const TEXT_CONTENT_MARGIN: Margin = Margin::symmetric(24, 20);
 const PATHS_ROW_HEIGHT: f32 = 36.0;
 const PATHS_LINE_HEIGHT: f32 = 20.4;
+
+fn streams_text(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Processing
+            | TaskStatus::Transcribing
+            | TaskStatus::Pausing
+            | TaskStatus::Polishing
+            | TaskStatus::Cancelling
+    )
+}
 
 fn update_follow(follow: &mut bool, content: f32, visible: f32, offset: f32) {
     let gap = content - visible - offset;
@@ -161,7 +173,9 @@ struct TextPane {
     markdown: MarkdownView,
     follow: bool,
     bottom: bool,
+    reset_top: bool,
     last_len: usize,
+    last_offset: Option<f32>,
     copied_until: Option<f64>,
 }
 
@@ -169,11 +183,38 @@ impl Default for TextPane {
     fn default() -> Self {
         Self {
             markdown: MarkdownView::default(),
-            follow: true,
-            bottom: true,
-            last_len: usize::MAX,
+            follow: false,
+            bottom: false,
+            reset_top: true,
+            last_len: 0,
+            last_offset: None,
             copied_until: None,
         }
+    }
+}
+
+impl TextPane {
+    fn reset_for(&mut self, follow_bottom: bool, has_text: bool) {
+        self.markdown = MarkdownView::default();
+        self.follow = follow_bottom;
+        self.bottom = follow_bottom && has_text;
+        self.reset_top = !follow_bottom;
+        self.last_len = 0;
+        self.last_offset = None;
+        self.copied_until = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollMetrics {
+    offset: f32,
+    content_height: f32,
+    viewport_height: f32,
+}
+
+impl ScrollMetrics {
+    fn max_offset(self) -> f32 {
+        (self.content_height - self.viewport_height).max(0.0)
     }
 }
 
@@ -245,16 +286,17 @@ impl Workspace {
     fn show_record(&mut self, ui: &mut egui::Ui, area: Rect, record: &TaskDetail, palette: Palette) {
         self.empty_since = None;
         let file = record.summary.id.as_str();
-        if self.file != file {
-            self.file.clear();
-            self.file.push_str(file);
-            self.original = TextPane::default();
-            self.polished = TextPane::default();
-            self.paths_open = false;
-        }
         let text = record.text.as_deref().unwrap_or_default();
         let polished = record.polished_text.as_deref().unwrap_or_default();
         let status = record.summary.status.unwrap_or(TaskStatus::Waiting);
+        let streaming = streams_text(status);
+        if self.file != file {
+            self.file.clear();
+            self.file.push_str(file);
+            self.original.reset_for(streaming, !text.is_empty());
+            self.polished.reset_for(streaming, !polished.is_empty());
+            self.paths_open = false;
+        }
         let dual = !text.is_empty() && (!polished.is_empty() || status == TaskStatus::Polishing);
         let paths = record.summary.paths.as_slice();
         let footer_height = if paths.is_empty() {
@@ -273,10 +315,10 @@ impl Workspace {
             );
             let right = Rect::from_min_max(Pos2::new(divider.right(), main.top()), main.max);
             ui.painter().rect_filled(divider, CornerRadius::ZERO, palette.border_subtle);
-            show_panel(ui, left, &mut self.original, file, "text", "转写原文", text, "等待转写完成", palette);
-            show_panel(ui, right, &mut self.polished, file, "polished_text", "AI 规整", polished, "等待转写完成", palette);
+            let _ = show_panel(ui, left, &mut self.original, file, "text", "转写原文", text, "等待转写完成", streaming, palette);
+            let _ = show_panel(ui, right, &mut self.polished, file, "polished_text", "AI 规整", polished, "等待转写完成", streaming, palette);
         } else {
-            show_panel(ui, main, &mut self.original, file, "text", "转写结果", text, empty_hint(status), palette);
+            let _ = show_panel(ui, main, &mut self.original, file, "text", "转写结果", text, empty_hint(status), streaming, palette);
         }
         if !paths.is_empty() {
             let footer = Rect::from_min_max(Pos2::new(area.left(), main_bottom), area.max);
@@ -312,11 +354,13 @@ fn show_panel(
     title: &'static str,
     text: &str,
     empty_hint: &str,
+    streaming: bool,
     palette: Palette,
-) {
+) -> Option<ScrollMetrics> {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
+        return None;
     }
+    let follow_before = pane.follow;
     let header_height = rect.height().min(36.0);
     let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_height));
     let body_rect = Rect::from_min_max(Pos2::new(rect.left(), header_rect.bottom()), rect.max);
@@ -372,9 +416,11 @@ fn show_panel(
     });
     pane.markdown.update(text);
     if text.is_empty() {
-        pane.follow = true;
+        pane.follow = streaming;
         pane.bottom = false;
+        pane.reset_top = !streaming;
         pane.last_len = 0;
+        pane.last_offset = None;
         pane.copied_until = None;
         ui.painter().text(
             body_rect.center(),
@@ -383,42 +429,69 @@ fn show_panel(
             FontId::proportional(13.0),
             palette.text_disabled,
         );
-        return;
+        return None;
+    }
+    let was_empty = pane.last_len == 0;
+    pane.last_len = text.len();
+    if was_empty && streaming && pane.follow {
+        pane.bottom = true;
     }
     let formatted = needs_markdown(text);
-    pane.last_len = text.len();
     let scroll_to_bottom = std::mem::take(&mut pane.bottom);
+    if scroll_to_bottom {
+        pane.follow = true;
+    }
+    let reset_top = std::mem::take(&mut pane.reset_top) && !scroll_to_bottom;
     let mut body_ui = ui.new_child(
         UiBuilder::new()
             .id_salt(("ws-body", file, field))
             .max_rect(body_rect)
             .layout(Layout::top_down(Align::Min)),
     );
-    let scroll = egui::ScrollArea::vertical()
+    let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("workspace-text", file, field))
         .auto_shrink([false, false])
-        .content_margin(Margin::symmetric(24, 20))
+        .content_margin(TEXT_CONTENT_MARGIN)
         .stick_to_bottom(pane.follow)
         .animated(false);
+    if reset_top {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
     let result = {
         let markdown = &mut pane.markdown;
         scroll.show_viewport(&mut body_ui, |ui, viewport| {
             markdown.show_viewport(ui, viewport, formatted, text);
             if scroll_to_bottom {
-                ui.scroll_to_cursor(Some(Align::BOTTOM));
+                let content_bottom = ui.min_rect().bottom() + TEXT_CONTENT_MARGIN.bottom as f32;
+                let x_range = ui.max_rect().x_range();
+                let target = Rect::from_min_max(
+                    Pos2::new(x_range.min, content_bottom),
+                    Pos2::new(x_range.max, content_bottom),
+                );
+                ui.scroll_to_rect(target, Some(Align::BOTTOM));
             }
         })
     };
+    let metrics = ScrollMetrics {
+        offset: result.state.clamped_offset().y,
+        content_height: result.content_size.y,
+        viewport_height: result.inner_rect.height(),
+    };
+    let moved = pane.last_offset.is_some_and(|last| (last - metrics.offset).abs() > 0.5);
+    pane.last_offset = Some(metrics.offset);
     if scroll_to_bottom {
         pane.follow = true;
     } else {
-        update_follow(
-            &mut pane.follow,
-            result.content_size.y,
-            result.inner_rect.height(),
-            result.state.clamped_offset().y,
-        );
+        let was_follow = pane.follow;
+        update_follow(&mut pane.follow, metrics.content_height, metrics.viewport_height, metrics.offset);
+        if !was_follow && pane.follow && metrics.max_offset() > 0.5 {
+            pane.bottom = true;
+        }
     }
+    if moved || pane.follow != follow_before {
+        ui.ctx().request_repaint();
+    }
+    Some(metrics)
 }
 
 fn paths_footer_height(ui: &egui::Ui, area: Rect, paths: &[String], open: bool, palette: Palette) -> f32 {
@@ -557,6 +630,16 @@ mod tests {
     }
 
     #[test]
+    fn streaming_statuses_are_classified_for_initial_follow() {
+        for status in [TaskStatus::Processing, TaskStatus::Transcribing, TaskStatus::Pausing, TaskStatus::Polishing, TaskStatus::Cancelling] {
+            assert!(streams_text(status), "{status:?} should stream");
+        }
+        for status in [TaskStatus::Waiting, TaskStatus::Queued, TaskStatus::Paused, TaskStatus::Completed, TaskStatus::Failed, TaskStatus::Cancelled] {
+            assert!(!streams_text(status), "{status:?} should be static");
+        }
+    }
+
+    #[test]
     fn word_count_and_markdown_detection() {
         assert_eq!(word_count(""), 0);
         assert_eq!(word_count("你好 world"), 3);
@@ -622,5 +705,392 @@ mod tests {
                 output.textures_delta.clear();
             }
         }
+    }
+
+    const PANEL_W: f32 = 640.0;
+    const PANEL_H: f32 = 420.0;
+    const PANEL_FILE: &str = "record";
+    const PANEL_FIELD: &str = "polished_text";
+
+    fn panel_rect() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_W, PANEL_H))
+    }
+
+    fn panel_scroll_id(ui: &egui::Ui, file: &str, field: &'static str) -> egui::Id {
+        let body_scope = ui.scope_id().with(egui::IdSalt::new(("ws-body", file, field)));
+        body_scope.with(egui::IdSalt::new(("workspace-text", file, field)))
+    }
+
+    fn scroll_offset(ctx: &egui::Context, id: egui::Id) -> f32 {
+        egui::containers::scroll_area::State::load(ctx, id)
+            .expect("scroll area state should be persisted")
+            .clamped_offset()
+            .y
+    }
+
+    fn assert_at_bottom(label: &str, ctx: &egui::Context, id: egui::Id, metrics: ScrollMetrics) {
+        assert!(metrics.max_offset() > 0.0, "{label}: content should overflow: {metrics:?}");
+        assert!(
+            (metrics.offset - metrics.max_offset()).abs() < 0.5,
+            "{label}: offset {} != max {} ({metrics:?})",
+            metrics.offset,
+            metrics.max_offset()
+        );
+        assert!(
+            (scroll_offset(ctx, id) - metrics.max_offset()).abs() < 0.5,
+            "{label}: persisted scroll offset {} != max {}",
+            scroll_offset(ctx, id),
+            metrics.max_offset()
+        );
+    }
+
+    fn run_panel(
+        ctx: &egui::Context,
+        pane: &mut TextPane,
+        text: &str,
+        streaming: bool,
+        events: Vec<egui::Event>,
+    ) -> (Option<ScrollMetrics>, egui::Id) {
+        let mut metrics = None;
+        let mut id = egui::Id::NULL;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(panel_rect()),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let palette = design::current_palette(ui);
+                id = panel_scroll_id(ui, PANEL_FILE, PANEL_FIELD);
+                metrics = show_panel(
+                    ui,
+                    panel_rect(),
+                    pane,
+                    PANEL_FILE,
+                    PANEL_FIELD,
+                    "AI 规整",
+                    text,
+                    "等待转写",
+                    streaming,
+                    palette,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (metrics, id)
+    }
+
+    fn markdown_stream(items: usize, paragraphs: usize) -> String {
+        let mut text = String::from("# 会议纪要\n\n");
+        for index in 1..=items {
+            text.push_str(&format!(
+                "- 第{index}条：我们讨论了中文转写的实时渲染与底部跟随，确保流式规整时滚动位置稳定。\n"
+            ));
+        }
+        text.push('\n');
+        for index in 1..=paragraphs {
+            text.push_str(&format!(
+                "## 小节 {index}\n\n这是第 {index} 段规整内容，包含 **重点** 与 `Rust` 术语，用于验证高度估算收敛。\n\n"
+            ));
+        }
+        text
+    }
+
+    fn wheel_events(delta_y: f32) -> Vec<egui::Event> {
+        let mut events = vec![egui::Event::PointerMoved(Pos2::new(PANEL_W * 0.5, PANEL_H * 0.6))];
+        let sign = delta_y.signum();
+        let mut remaining = delta_y.abs();
+        while remaining > 0.0 {
+            let step = remaining.min(7.0);
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, sign * step),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::default(),
+            });
+            remaining -= step;
+        }
+        events
+    }
+
+    fn click_events(pos: Pos2) -> [Vec<egui::Event>; 3] {
+        [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        ]
+    }
+
+    fn task_detail(id: &str, status: TaskStatus, text: &str, polished: &str) -> TaskDetail {
+        TaskDetail {
+            summary: TaskSummary {
+                id: id.into(),
+                name: Some(format!("{id}.m4a")),
+                filename: Some(format!("{id}.m4a")),
+                source: TaskSource::Manual,
+                status: Some(status),
+                progress: Some(100),
+                polish_stage: Some(PolishStage::Idle),
+                error: None,
+                model: "qwen-audio-3.1-asr-flash".into(),
+                duration_ms: 12_345,
+                paths: Vec::new(),
+            },
+            text: Some(text.into()),
+            polished_text: Some(polished.into()),
+            parameters: Default::default(),
+            usage: FlashUsage::default(),
+            chunks: Vec::new(),
+            speakers: Vec::new(),
+            output_dir: None,
+            queued_operation: None,
+        }
+    }
+
+    fn run_workspace(
+        ctx: &egui::Context,
+        workspace: &mut Workspace,
+        record: Option<&TaskDetail>,
+        loading: bool,
+        events: Vec<egui::Event>,
+    ) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                assert!(workspace.show(ui, record, false, loading).is_empty());
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn streaming_markdown_follows_bottom_while_heights_converge() {
+        let ctx = egui::Context::default();
+        let mut pane = TextPane::default();
+        pane.reset_for(true, false);
+        let (metrics, _) = run_panel(&ctx, &mut pane, "", true, vec![]);
+        assert!(metrics.is_none());
+        assert!(pane.follow);
+
+        let initial = markdown_stream(14, 0);
+        let (metrics, id) = run_panel(&ctx, &mut pane, &initial, true, vec![]);
+        let first = metrics.expect("first non-empty frame should render");
+        assert!(pane.follow);
+        assert_at_bottom("initial", &ctx, id, first);
+
+        let mut previous = first.offset;
+        for round in 1..=5 {
+            let text = markdown_stream(14 + round * 3, round);
+            let mut latest = None;
+            for settle in 0..3 {
+                let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, vec![]);
+                let metrics = metrics.expect("streaming frame should render");
+                assert!(
+                    pane.follow,
+                    "round {round} settle {settle}: follow dropped while streaming ({metrics:?})"
+                );
+                assert_at_bottom(&format!("round {round} settle {settle}"), &ctx, id, metrics);
+                latest = Some(metrics);
+            }
+            let latest = latest.expect("settled metrics");
+            assert!(
+                latest.offset > previous + 0.5,
+                "round {round}: offset should grow with content: previous {previous}, latest {latest:?}"
+            );
+            previous = latest.offset;
+        }
+    }
+
+    #[test]
+    fn streaming_scroll_away_pauses_follow_and_near_bottom_resumes() {
+        let ctx = egui::Context::default();
+        let mut pane = TextPane::default();
+        pane.reset_for(true, true);
+        let mut text = markdown_stream(14, 2);
+        let (metrics, id) = run_panel(&ctx, &mut pane, &text, true, vec![]);
+        metrics.expect("initial frame");
+        let mut settled = ScrollMetrics { offset: 0.0, content_height: 0.0, viewport_height: 0.0 };
+        for _ in 0..3 {
+            let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, vec![]);
+            settled = metrics.expect("settled metrics");
+        }
+        assert!(pane.follow);
+        assert_at_bottom("before scroll", &ctx, id, settled);
+
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, wheel_events(140.0));
+        let away = metrics.expect("scroll away frame");
+        assert!(!pane.follow, "scrolling up 140pt should leave follow: {away:?}");
+        assert!(
+            away.offset < settled.offset - SCROLL_LEAVE_GAP,
+            "expected offset to move beyond leave gap: settled {settled:?}, away {away:?}"
+        );
+        assert!((scroll_offset(&ctx, id) - away.offset).abs() < 0.5);
+
+        text = markdown_stream(20, 4);
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, vec![]);
+        let held = metrics.expect("held frame");
+        assert!(!pane.follow, "appending must not resume follow after leaving");
+        assert!(
+            (held.offset - away.offset).abs() < 0.5,
+            "appending must not pull the viewport: away {away:?}, held {held:?}"
+        );
+        assert!(
+            held.max_offset() > held.offset + SCROLL_LEAVE_GAP,
+            "viewport should remain far from the bottom: {held:?}"
+        );
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, vec![]);
+        let held_settled = metrics.expect("held settle frame");
+        assert!(!pane.follow);
+        assert!((held_settled.offset - held.offset).abs() < 0.5);
+
+        let needed = (held_settled.max_offset() - held_settled.offset - 4.0).max(1.0);
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, true, wheel_events(-needed));
+        let near = metrics.expect("near-bottom frame");
+        let gap = near.max_offset() - near.offset;
+        assert!(
+            (0.0..SCROLL_RETURN_GAP).contains(&gap),
+            "expected to land within return gap, gap {gap}, metrics {near:?}"
+        );
+        assert!(pane.follow, "scrolling near bottom should resume follow: {near:?}");
+
+        let grown = markdown_stream(28, 6);
+        let (metrics, _) = run_panel(&ctx, &mut pane, &grown, true, vec![]);
+        let snapped = metrics.expect("restored follow frame");
+        assert!(pane.follow);
+        assert_at_bottom("restored explicit bottom", &ctx, id, snapped);
+
+        let grown_more = markdown_stream(36, 8);
+        let (metrics, _) = run_panel(&ctx, &mut pane, &grown_more, true, vec![]);
+        let tracked = metrics.expect("sticky append frame");
+        assert!(pane.follow);
+        assert!(tracked.max_offset() > snapped.max_offset() - 0.5);
+        assert_at_bottom("sticky append", &ctx, id, tracked);
+
+        let (metrics, _) = run_panel(&ctx, &mut pane, &grown_more, true, vec![]);
+        let tracked_settle = metrics.expect("sticky settle frame");
+        assert!(pane.follow);
+        assert_at_bottom("sticky settle", &ctx, id, tracked_settle);
+    }
+
+    #[test]
+    fn static_history_opens_at_top_and_arrow_returns_to_bottom() {
+        let ctx = egui::Context::default();
+        let mut pane = TextPane::default();
+        pane.reset_for(false, true);
+        let text = markdown_stream(14, 2);
+        let (metrics, id) = run_panel(&ctx, &mut pane, &text, false, vec![]);
+        let top = metrics.expect("static frame");
+        assert!(!pane.follow);
+        assert_eq!(top.offset, 0.0);
+        assert!(top.max_offset() > SCROLL_LEAVE_GAP);
+        assert_eq!(scroll_offset(&ctx, id), 0.0);
+
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, false, vec![]);
+        let still_top = metrics.expect("second static frame");
+        assert!(!pane.follow);
+        assert_eq!(still_top.offset, 0.0);
+
+        let arrow = Pos2::new(PANEL_W - 28.0, 18.0);
+        let mut clicked = None;
+        for events in click_events(arrow) {
+            let (metrics, _) = run_panel(&ctx, &mut pane, &text, false, events);
+            clicked = metrics;
+        }
+        let clicked = clicked.expect("click frame metrics");
+        assert!(pane.follow, "arrow click should restore follow");
+        assert!(
+            (clicked.offset - clicked.max_offset()).abs() < 0.5,
+            "arrow click should scroll to the bottom: {clicked:?}"
+        );
+
+        let (metrics, _) = run_panel(&ctx, &mut pane, &text, false, vec![]);
+        let rest = metrics.expect("post-click frame");
+        assert!(pane.follow);
+        assert_at_bottom("post-click", &ctx, id, rest);
+    }
+
+    #[test]
+    fn workspace_static_history_starts_top_and_resets_on_switch_or_loading() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        let a = task_detail("a", TaskStatus::Completed, &markdown_stream(20, 4), "");
+        let b = task_detail("b", TaskStatus::Completed, &markdown_stream(24, 4), "");
+
+        run_workspace(&ctx, &mut workspace, Some(&a), false, vec![]);
+        assert_eq!(workspace.file, "a");
+        assert!(!workspace.original.follow);
+        assert_eq!(workspace.original.last_offset, Some(0.0));
+        assert!(!workspace.original.reset_top);
+
+        run_workspace(&ctx, &mut workspace, Some(&a), false, vec![]);
+        assert!(!workspace.original.follow);
+        assert_eq!(workspace.original.last_offset, Some(0.0));
+
+        let arrow = Pos2::new(800.0 - 28.0, 18.0);
+        let mut clicked = false;
+        for events in click_events(arrow) {
+            run_workspace(&ctx, &mut workspace, Some(&a), false, events);
+            clicked |= workspace.original.follow;
+        }
+        assert!(clicked, "arrow click should resume follow");
+        let bottom = workspace.original.last_offset.expect("bottom offset");
+        assert!(bottom > 0.0, "arrow click should scroll workspace to bottom, offset={bottom}");
+
+        run_workspace(&ctx, &mut workspace, Some(&b), false, vec![]);
+        assert_eq!(workspace.file, "b");
+        assert!(!workspace.original.follow);
+        assert_eq!(workspace.original.last_offset, Some(0.0));
+
+        run_workspace(&ctx, &mut workspace, Some(&a), false, vec![]);
+        assert_eq!(workspace.file, "a");
+        assert!(!workspace.original.follow);
+        assert_eq!(workspace.original.last_offset, Some(0.0), "cache hit must reset to top");
+
+        run_workspace(&ctx, &mut workspace, None, true, vec![]);
+        assert!(workspace.file.is_empty());
+        assert_eq!(workspace.original.last_offset, None);
+        assert!(workspace.original.reset_top);
+
+        run_workspace(&ctx, &mut workspace, Some(&a), false, vec![]);
+        assert_eq!(workspace.original.last_offset, Some(0.0));
+        assert!(!workspace.original.follow);
+    }
+
+    #[test]
+    fn workspace_active_polish_record_follows_polished_text() {
+        let ctx = egui::Context::default();
+        let mut workspace = Workspace::default();
+        let original = markdown_stream(12, 2);
+        let mut polished = markdown_stream(16, 3);
+        let record = task_detail("live", TaskStatus::Polishing, &original, &polished);
+        run_workspace(&ctx, &mut workspace, Some(&record), false, vec![]);
+        assert!(workspace.polished.follow);
+        let first = workspace.polished.last_offset.expect("polished offset");
+        assert!(first > 0.0, "active polish should start at the bottom, offset={first}");
+
+        polished.push_str(&markdown_stream(14, 2));
+        let record = task_detail("live", TaskStatus::Polishing, &original, &polished);
+        run_workspace(&ctx, &mut workspace, Some(&record), false, vec![]);
+        assert!(workspace.polished.follow);
+        let second = workspace.polished.last_offset.expect("polished offset");
+        assert!(second > first, "streaming append should keep following: {first} -> {second}");
     }
 }

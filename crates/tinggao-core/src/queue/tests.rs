@@ -153,7 +153,7 @@ fn invalid_pause_checkpoint_does_not_mark_task_paused() {
 }
 
 #[test]
-fn polish_failure_keeps_retry_state_without_provider_error_text() {
+fn polish_failure_keeps_retry_state_and_shows_sanitized_error_detail() {
     let mut mail = Mail { run: "polish".into(), polish: true, ..Default::default() };
     let event = crate::state::TaskEvent::new(
         "a",
@@ -163,8 +163,8 @@ fn polish_failure_keeps_retry_state_without_provider_error_text() {
         1,
         crate::state::TaskEventPayload::Failed(
             crate::state::TaskFailurePayload::Polish(crate::state::PolishErrorPayload {
-                error: "provider response echo".into(),
-                retryable: true,
+                error: "HTTP 错误: 400: 百炼规整请求失败 [code=data_inspection_failed; message=Input text data may contain inappropriate content.]\n第二行".into(),
+                retryable: false,
             }),
         ),
     );
@@ -173,7 +173,29 @@ fn polish_failure_keeps_retry_state_without_provider_error_text() {
     file.finish(mail);
     assert_eq!(file.current_status(), TaskStatus::Completed);
     assert_eq!(file.polish_stage, Some(PolishStage::Failed));
-    assert_eq!(file.error.as_deref(), Some("规整失败（可重试）"));
+    assert_eq!(
+        file.error.as_deref(),
+        Some("HTTP 错误: 400: 百炼规整请求失败 [code=data_inspection_failed; message=Input text data may contain inappropriate content.] 第二行")
+    );
+
+    let mut empty_mail = Mail { run: "polish-empty".into(), polish: true, ..Default::default() };
+    let empty_event = crate::state::TaskEvent::new(
+        "b",
+        crate::state::TaskOperation::Polish,
+        "polish-empty",
+        1,
+        1,
+        crate::state::TaskEventPayload::Failed(
+            crate::state::TaskFailurePayload::Polish(crate::state::PolishErrorPayload {
+                error: "  \n ".into(),
+                retryable: true,
+            }),
+        ),
+    );
+    assert!(empty_mail.accept_event(&empty_event));
+    let mut empty = TaskRecord::admitted("b".into(), TaskSource::Manual, "b.wav".into(), "C:/b.wav".into(), 0, 0.0, None, None);
+    empty.finish(empty_mail);
+    assert_eq!(empty.error.as_deref(), Some("规整失败（可重试）"));
 }
 
 #[test]

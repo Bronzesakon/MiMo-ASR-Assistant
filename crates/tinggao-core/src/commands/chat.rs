@@ -150,14 +150,15 @@ pub async fn start_chat(
         }
         Err(e) => {
             finish_task(registry, &file_id, generation, false).await;
+            let error_text = api::sanitize_error_text(&e.to_string(), 500, Some(config.api_key.expose()));
             crate::error!(
                 "[{}] start_chat 最终失败: {} (模型={}, 文本长度={})",
                 file_id,
-                e,
+                error_text,
                 config.model,
                 user_text.len()
             );
-            // P2-04：规整失败与转写失败分离
+            // P2-04：规整失败与转写失败分离；与转写一致保存脱敏后的具体错误详情
             let _ = handle.task_event(crate::state::TaskEvent::new(
                 file_id.clone(),
                 TaskOperation::Polish,
@@ -165,11 +166,11 @@ pub async fn start_chat(
                 generation,
                 crate::state::next_task_event_sequence(),
                 TaskEventPayload::from(PolishErrorPayload {
-                    error: e.to_string(),
+                    error: error_text.clone(),
                     retryable: e.is_retryable(),
                 }),
             ));
-            return Err(CommandError::new("CHAT_ERR", e.to_string()));
+            return Err(CommandError::new("CHAT_ERR", error_text));
         }
     }
 

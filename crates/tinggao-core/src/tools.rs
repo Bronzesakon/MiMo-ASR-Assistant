@@ -26,8 +26,8 @@ pub fn list() -> Value {
         tool("queue","查看运行与排队任务",json!({}),&[]),
         tool("submit","按输入顺序提交本机音视频文件，直接指定输出目录，可传按批次的语种提示，返回各项任务 ID 或错误",json!({"paths":strings,"output_dir":string,"language_hints":{"type":"array","items":{"enum":qwen::LANGUAGES},"maxItems":4}}),&["paths","output_dir"]),
         tool("task","查询或控制一个任务。status 返回轻量状态摘要",json!({"id":string,"action":{"enum":["status","pause","resume","cancel","retry"]}}),&["id","action"]),
-        tool("records","不传 id 列出记录，传 id 获取全文、时间轴、分片、用量和文件",id.clone(),&[]),
-        tool("export","导出记录为原文 TXT（不生成 JSON/meta；文件名冲突时自动改名）",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt"]},"minItems":1,"maxItems":1}}),&["id"]),
+        tool("records","不传 id 列出记录；传 id 获取全文（text 与 polished_text 始终完整返回）、时间轴、分片、用量和文件。默认省略逐词时间轴 words 以控制响应体积，可传 include_words 获取完整逐词时间轴，并用 chunk_start/chunk_limit 对 chunks 分页",json!({"id":string,"include_words":boolean,"chunk_start":{"type":"integer","minimum":0},"chunk_limit":{"type":"integer","minimum":1,"maximum":1000}}),&[]),
+        tool("export","导出记录：txt 为原文 TXT（speakers 控制说话人标注）；md 为规整稿 Markdown；polished_txt 为规整稿 TXT。默认 formats=[\"txt\"]，不生成 JSON/meta；文件名冲突时自动改名，不覆盖已有文件",json!({"id":string,"output_dir":string,"speakers":boolean,"formats":{"type":"array","items":{"enum":["txt","md","polished_txt"]},"minItems":1,"maxItems":3}}),&["id"]),
         tool("open_output","在本机打开任务输出目录",id.clone(),&["id"]),
         tool("polish","按当前模型与指定或已选提示词规整",json!({"id":string,"prompt_id":string}),&["id"]),
         tool("cancel_polish","取消规整",id,&["id"]),
@@ -194,20 +194,58 @@ async fn submit(h:&std::sync::Arc<AppState>,args:&Value,cwd:&str)->Result<Value,
     Ok(Value::Array(results))
 }
 
+fn requested_formats(args:&Value)->Result<Vec<String>,String>{
+    match args.get("formats") {
+        None => Ok(vec!["txt".to_string()]),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| "导出格式无效".to_string()),
+    }
+}
+
+fn shape_record(mut value:Value,args:&Value)->Result<Value,String>{
+    let Some(object)=value.as_object_mut() else{return Err("记录格式错误".into());};
+    let include_words=args["include_words"].as_bool().unwrap_or(false);
+    let start=args.get("chunk_start").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit=args.get("chunk_limit").and_then(Value::as_u64).map(|n|n as usize);
+    let paginate=args.get("chunk_start").is_some()||limit.is_some();
+    let total=object.get("chunks").and_then(Value::as_array).map_or(0,Vec::len);
+    if let Some(chunks)=object.get_mut("chunks").and_then(Value::as_array_mut){
+        if paginate {
+            let start=start.min(total);
+            let end=limit.map_or(total,|n|start.saturating_add(n).min(total));
+            *chunks=chunks[start..end].to_vec();
+        }
+        if !include_words {
+            for chunk in chunks.iter_mut(){
+                if let Some(sentences)=chunk.get_mut("sentences").and_then(Value::as_array_mut){
+                    for sentence in sentences {
+                        if let Some(fields)=sentence.as_object_mut(){fields.remove("words");}
+                    }
+                }
+            }
+        }
+    }
+    if paginate {
+        object.insert("chunk_start".into(),json!(start.min(total)));
+        object.insert("chunk_total".into(),json!(total));
+    }
+    Ok(value)
+}
+
+async fn records(h:&std::sync::Arc<AppState>,args:&Value)->Result<Value,String>{
+    let id=args["id"].as_str().map(str::to_owned);
+    let value=dispatch_value(h,Command::Records(id.clone())).await?;
+    if id.is_none(){return Ok(value);}
+    shape_record(value,args)
+}
+
 async fn record_operation(h:&std::sync::Arc<AppState>,name:&str,args:&Value,cwd:&str)->Result<Value,String>{
     let receipt=queue::dispatch(h,Command::Records(Some(args["id"].as_str().unwrap_or_default().to_owned()))).await?;
     let Receipt::Record(record)=receipt else{return Err("记录格式错误".into());};
     match name {
         "export"=>{
-            if let Some(formats) = args.get("formats") {
-                let formats: Vec<String> = serde_json::from_value(formats.clone())
-                    .map_err(|_| "当前仅支持导出原文 TXT".to_string())?;
-                if formats.as_slice() != ["txt"] {
-                    return Err("当前仅支持导出原文 TXT".into());
-                }
-            }
+            let formats=requested_formats(args)?;
             let dir=args["output_dir"].as_str().map(|raw|outputs::resolve_directory(cwd,raw)).transpose()?;
-            let paths=outputs::export(&record,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
+            let paths=outputs::export_formats(&record,&formats,args["speakers"].as_bool().unwrap_or(true),dir.as_deref())?;
             Ok(json!({"id":args["id"],"paths":paths}))
         }
         "open_output"=>{outputs::open(&record)?;Ok(json!({"id":args["id"],"opened":true}))}
@@ -240,7 +278,7 @@ pub async fn call(handle:std::sync::Arc<AppState>,name:&str,args:Value,cwd:&str)
             dispatch_value(h,prompt_command(&args)?).await
         }
         "queue"=>dispatch_value(h,Command::Queue).await,
-        "records"=>dispatch_value(h,Command::Records(args["id"].as_str().map(str::to_owned))).await,
+        "records"=>records(h,&args).await,
         "task"=>dispatch_value(h,task_command(&args)?).await,
         "polish"=>dispatch_value(h,polish_command(&args)?).await,
         "cancel_polish"=>dispatch_value(h,Command::CancelPolish{id:args["id"].as_str().ok_or("参数无效")?.to_owned()}).await,
@@ -286,16 +324,108 @@ mod tests {
     }
 
     #[test]
-    fn export_tool_only_accepts_txt() {
+    fn export_tool_accepts_original_and_polished_formats() {
         let catalog = list();
         let schema = catalog.as_array().unwrap().iter()
             .find(|t| t["name"] == "export").unwrap()["inputSchema"].clone();
         assert!(validate(&schema, &json!({"id":"a"})).is_ok());
         assert!(validate(&schema, &json!({"id":"a","output_dir":"C:/out","speakers":true})).is_ok());
-        assert!(validate(&schema, &json!({"id":"a","formats":["txt"]})).is_ok());
-        for bad in [json!(["json"]), json!(["meta"]), json!(["md"]), json!(["txt","json"]), json!([])] {
+        for good in [json!(["txt"]), json!(["md"]), json!(["polished_txt"]), json!(["txt","md","polished_txt"])] {
+            assert!(validate(&schema, &json!({"id":"a","formats":good})).is_ok(), "应接受格式 {good}");
+        }
+        for bad in [
+            json!([]),
+            json!(["json"]),
+            json!(["meta"]),
+            json!(["txt","json"]),
+            json!(["txt","md","polished_txt","txt"]),
+            json!("md"),
+        ] {
             assert!(validate(&schema, &json!({"id":"a","formats":bad})).is_err(), "应拒绝格式 {bad}");
         }
+        assert_eq!(requested_formats(&json!({"id":"a"})).unwrap(), vec!["txt"]);
+        assert_eq!(requested_formats(&json!({"id":"a","formats":["md","txt"]})).unwrap(), vec!["md","txt"]);
+    }
+
+    #[test]
+    fn records_tool_accepts_projection_options() {
+        let catalog = list();
+        let schema = catalog.as_array().unwrap().iter()
+            .find(|t| t["name"] == "records").unwrap()["inputSchema"].clone();
+        assert!(validate(&schema, &json!({})).is_ok());
+        assert!(validate(&schema, &json!({"id":"a"})).is_ok());
+        assert!(validate(&schema, &json!({"id":"a","include_words":true,"chunk_start":5,"chunk_limit":100})).is_ok());
+        assert!(validate(&schema, &json!({"include_words":true})).is_ok());
+        assert!(validate(&schema, &json!({"id":"a","include_words":"yes"})).is_err());
+        assert!(validate(&schema, &json!({"id":"a","chunk_start":-1})).is_err());
+        assert!(validate(&schema, &json!({"id":"a","chunk_limit":0})).is_err());
+        assert!(validate(&schema, &json!({"id":"a","chunk_limit":1001})).is_err());
+        assert!(validate(&schema, &json!({"id":"a","fields":["text"]})).is_err());
+    }
+
+    #[test]
+    fn shape_record_keeps_full_text_and_bounds_default_size() {
+        let long_text = "原文内容".repeat(8_000);
+        let long_polished = format!("# 规整稿\n\n{}", "规整内容".repeat(8_000));
+        let sentences: Vec<Value> = (0..3).map(|i| json!({
+            "sentence_id": i,
+            "speaker_id": 0,
+            "text": "句子内容".repeat(4),
+            "begin_time": i * 100,
+            "end_time": (i + 1) * 100,
+            "sentence_end": true,
+            "words": (0..20).map(|j| json!({
+                "text": "词",
+                "punctuation": "",
+                "begin_time": j,
+                "end_time": j + 1,
+                "fixed": Value::Null,
+                "speaker_id": Value::Null
+            })).collect::<Vec<_>>()
+        })).collect();
+        let chunks: Vec<Value> = (0..200).map(|i| json!({
+            "index": i,
+            "start_ms": i * 1000,
+            "end_ms": (i + 1) * 1000,
+            "sentences": sentences.clone()
+        })).collect();
+        let original = json!({
+            "id": "mcp-test",
+            "name": "会议.wav",
+            "text": long_text.clone(),
+            "polished_text": long_polished.clone(),
+            "chunks": chunks,
+            "speakers": [],
+            "parameters": {},
+            "usage": {},
+            "outputDir": "C:/out"
+        });
+        let full_len = original.to_string().len();
+        let shaped = shape_record(original.clone(), &json!({})).unwrap();
+        assert_eq!(shaped["text"].as_str().unwrap(), long_text);
+        assert_eq!(shaped["polished_text"].as_str().unwrap(), long_polished);
+        assert!(shaped.get("chunk_total").is_none());
+        assert_eq!(shaped["chunks"].as_array().unwrap().len(), 200);
+        let sentence = &shaped["chunks"][0]["sentences"][0];
+        assert!(sentence.get("words").is_none());
+        assert_eq!(sentence["text"], "句子内容".repeat(4));
+        let shaped_len = shaped.to_string().len();
+        assert!(shaped_len < 600_000, "默认 records 详情仍过大: {shaped_len}");
+        assert!(shaped_len * 3 < full_len, "默认投影未显著减负: {shaped_len} vs {full_len}");
+
+        let full = shape_record(original.clone(), &json!({"include_words": true})).unwrap();
+        assert_eq!(full["chunks"][0]["sentences"][0]["words"].as_array().unwrap().len(), 20);
+
+        let page = shape_record(original.clone(), &json!({"chunk_start": 5, "chunk_limit": 10})).unwrap();
+        assert_eq!(page["chunks"].as_array().unwrap().len(), 10);
+        assert_eq!(page["chunks"][0]["index"], 5);
+        assert_eq!(page["chunk_start"], 5);
+        assert_eq!(page["chunk_total"], 200);
+        assert_eq!(page["text"].as_str().unwrap(), long_text);
+        assert_eq!(page["polished_text"].as_str().unwrap(), long_polished);
+        let page_words = shape_record(original, &json!({"include_words": true, "chunk_start": 5, "chunk_limit": 10})).unwrap();
+        assert_eq!(page_words["chunks"][0]["sentences"][0]["words"].as_array().unwrap().len(), 20);
+        assert!(shape_record(json!([]), &json!({})).is_err());
     }
 
     #[test]

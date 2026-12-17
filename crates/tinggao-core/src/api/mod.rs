@@ -230,6 +230,12 @@ pub(crate) fn sanitize_error_text(raw: &str, max_chars: usize, secret: Option<&s
     limited
 }
 
+/// 流式中断日志使用的脱敏原因：保留可诊断的底层错误（网络断开、空闲超时、缺少 [DONE] 等），
+/// 不写入任何密钥或原始响应正文。
+fn partial_stream_reason(err: &ApiError, secret: Option<&str>) -> String {
+    sanitize_error_text(&err.to_string(), 300, secret)
+}
+
 fn error_field<'a>(json: &'a serde_json::Value, nested: Option<&'a serde_json::Value>, keys: &[&str]) -> Option<&'a str> {
     for key in keys {
         if let Some(value) = json.get(*key).and_then(serde_json::Value::as_str) {
@@ -496,7 +502,10 @@ pub async fn stream_transcription(
         Ok(()) => Ok(()),
         Err(e) => {
             if emitted_any.load(std::sync::atomic::Ordering::Acquire) && !e.is_cancelled() {
-                crate::warn!("SSE 流中途失败且已有部分输出，改写为不可重试: {}", e);
+                crate::warn!(
+                    "SSE 流中途失败且已有部分输出，改写为不可重试: {}",
+                    partial_stream_reason(&e, Some(config.api_key.expose()))
+                );
                 return Err(ApiError::PartialStream);
             }
             Err(e)
@@ -642,7 +651,10 @@ async fn stream_chat(req: &ChatRequest<'_>) -> Result<(), ApiError> {
         Ok(()) => Ok(()),
         Err(e) => {
             if emitted_any.load(std::sync::atomic::Ordering::Acquire) && !e.is_cancelled() {
-                crate::warn!("chat 流中途失败且已有部分输出，不再重试");
+                crate::warn!(
+                    "chat 流中途失败且已有部分输出，不再重试: {}",
+                    partial_stream_reason(&e, Some(config.api_key.expose()))
+                );
                 return Err(ApiError::PartialStream);
             }
             Err(e)
@@ -1994,6 +2006,39 @@ mod tests {
         use std::error::Error;
         assert!(io.source().is_some(), "Io 必须携带 source");
         assert!(ApiError::Config("x".to_string()).source().is_none());
+    }
+
+    #[test]
+    fn partial_stream_reason_keeps_cause_and_redacts_secret() {
+        let err = ApiError::Http("connection reset by peer (sk-test-secret)".to_string());
+        let reason = partial_stream_reason(&err, Some("sk-test-secret"));
+        assert!(reason.contains("connection reset by peer"));
+        assert!(!reason.contains("sk-test-secret"));
+        assert_eq!(
+            partial_stream_reason(&ApiError::UnexpectedEof, None),
+            "流式响应在收到结束标记前中断"
+        );
+        assert_eq!(
+            partial_stream_reason(&ApiError::InvalidPolishResponse, None),
+            "百炼未返回完整的规整正文"
+        );
+    }
+
+    #[test]
+    fn bailian_content_inspection_400_keeps_detail_and_never_retries() {
+        let err = ApiError::HttpStatus {
+            status: 400,
+            safe_message: "服务商返回错误",
+            detail: " [code=data_inspection_failed; message=Input text data may contain inappropriate content.]".into(),
+            retry_after: None,
+        };
+        let mapped = bailian_error(err);
+        assert!(!mapped.is_retryable(), "内容审核 400 不得自动重试");
+        assert!(!mapped.is_rate_limit(), "400 不得进入 429 无限重试分支");
+        assert_eq!(
+            mapped.to_string(),
+            "HTTP 错误: 400: 百炼规整请求失败 [code=data_inspection_failed; message=Input text data may contain inappropriate content.]"
+        );
     }
 
     #[test]
